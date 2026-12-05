@@ -3,7 +3,10 @@
 - [PRE_AUDIT_12_05_26.md](PRE_AUDIT_12_05_26.md): 2026-12-05 pre-audit by Georgi Trachev at `b7ab5daf`
   ([report](PRE_AUDIT_TRACHEV_12_05_26.pdf)). 1 Critical, 2 Low and 1 Informational finding, all fixed. It is a
   preliminary review, not audit approval.
-- [AUDIT_SCOPE_11_05_26.md](AUDIT_SCOPE_11_05_26.md): current scope, frozen at `c9372ff9577ba3950fa321090a7bfb559fc964a4`.
+- [AUDIT_SCOPE_12_05_26.md](AUDIT_SCOPE_12_05_26.md): current scope, frozen at `15609717090757d17a71119072dbe3a6999a3195`
+  (#114). Adds flash fills, Dutch auctions, multi-asset pools and the
+  pre-audit fixes.
+- [AUDIT_SCOPE_11_05_26.md](AUDIT_SCOPE_11_05_26.md): prior freeze at `c9372ff9577ba3950fa321090a7bfb559fc964a4`.
   Includes the outer tick bitmap, linked exact-price updates, funded fee top-ups and supporting deployment review.
 - [2026-11-03 scope](https://github.com/asyncswap/contracts/blob/c9372ff/audit/AUDIT_SCOPE_11_03_26.md): prior freeze at `2739d6c`.
 

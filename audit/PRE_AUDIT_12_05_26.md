@@ -9,9 +9,9 @@
 | ID | Title | Severity | Status | Fix |
 | --- | --- | --- | --- | --- |
 | C-01 | Auction-premium reentrancy in `fillOrderInCallback` drains shared ERC-6909 escrow | Critical | Fixed | #113 (`19de7b31`) |
-| L-01 | Ownership transfer reassigns uncollected protocol fees to the new owner | Low | Fixed (mitigated) | this change |
-| L-02 | Strict `msg.value` equality against a basefee-dependent MEV tax | Low | Fixed | this change |
-| I-01 | `ASYNC_FILLER_LOCATION` is missing the `- 1` its comment describes | Info | Fixed | this change |
+| L-01 | Ownership transfer reassigns uncollected protocol fees to the new owner | Low | Fixed (mitigated) | #114 (`15609717`) |
+| L-02 | Strict `msg.value` equality against a basefee-dependent MEV tax | Low | Fixed | #114 (`15609717`) |
+| I-01 | `ASYNC_FILLER_LOCATION` is missing the `- 1` its comment describes | Info | Fixed | #114 (`15609717`) |
 
 ## C-01: Auction-premium reentrancy in `fillOrderInCallback`
 

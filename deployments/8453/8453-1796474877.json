@@ -1,0 +1,75 @@
+{
+  "chainId": 8453,
+  "features": {
+    "priorityFeeTopUps": true,
+    "tickBitmap": true
+  },
+  "contracts": {
+    "TickPrice": {
+      "address": "0xDF3Ba82f7a4Cd511D127B90E3acA39ecf5299a22",
+      "startBlock": 66422176,
+      "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "DynamicFeeOrdering": {
+      "address": "0x03531f323fa894d28FFF1A2a888833c863750E00",
+      "startBlock": 66422214,
+      "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "TickBitmap": {
+      "address": "0xeE67bB360e60c4c957c05c9444f229F209CCecFb",
+      "startBlock": 66422246,
+      "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "EligiblePrice": {
+      "address": "0xC90d9AC365482c763505Bb79534849bEf2842a2e",
+      "startBlock": 66422281,
+      "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "PriorityFeeUpdates": {
+      "address": "0xC030a13085b954843d0D1487abC699Db622892cf",
+      "startBlock": 66422319,
+      "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "MultiAsset": {
+      "address": "0x4291aa9A398ECEf7a8218DCc1698767B7b49a8B3",
+      "startBlock": 66422358,
+      "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "DutchAuction": {
+      "address": "0x197a507B19f664F1f0FceCA4206088d0151F0E7D",
+      "startBlock": 66422398,
+      "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "AsyncMatching": {
+      "address": "0x468624C0A773ddD3F53D644BE371b44D1F22bc97",
+      "startBlock": 66422437,
+      "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "IncomingMatching": {
+      "address": "0xc3655DC165F6d5b82E171a0d1AA1E5cec3BA0EB0",
+      "startBlock": 66422477,
+      "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "PoolManager": {
+      "address": "0x498581fF718922c3f8e6A244956aF099B2652b2b",
+      "startBlock": 25350988,
+      "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "AsyncSwap": {
+      "address": "0x91D5A147C95efee3474B0d89Ff8f9C875463a888",
+      "startBlock": 66422508,
+      "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "Router": {
+      "address": "0x411d6B5159B3E0F3cDEeD5ee87A607DA38b91357",
+      "startBlock": 66422508,
+      "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "FeeVault": {
+      "address": "0x03f81AcC97Ed7CDfb6d4e7819942cdCa7aBF7cA5",
+      "startBlock": 58731234,
+      "txHash": "0xd7f380e3b050c6c83f71226be1d61d401585a8346fac5d467ee7e71d06fe9699"
+    }
+  },
+  "updatedAt": 1796474877
+}

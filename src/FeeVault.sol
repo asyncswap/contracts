@@ -25,10 +25,25 @@ contract FeeVault {
     }
 
     /// @notice The current protocol owner may redeem all fees of one currency.
+    /// @dev Fees belong to whoever owns the hook when they are collected, not to the owner when they accrued: an
+    ///      outgoing owner must collect every fee-bearing currency (see `collectMany`) before the successor calls
+    ///      `acceptOwnership`, or the successor can collect them.
     function collect(Currency currency, address recipient) external {
         if (msg.sender != hook.owner()) revert Unauthorized();
         if (recipient == address(0)) revert ZeroAddress();
         poolManager.unlock(abi.encode(currency, recipient));
+    }
+
+    /// @notice The current protocol owner may redeem all fees of several currencies in one call, for example to drain
+    ///         the vault before an ownership handoff. Fees accrue in native ETH (MEV tax), the numeraire (priority bids
+    ///         and protocol fees) and both currencies of every pool that has traded; the vault keeps no list of them,
+    ///         so the caller supplies it. A currency with no fees is skipped with a zero `FeesCollected`.
+    function collectMany(Currency[] calldata currencies, address recipient) external {
+        if (msg.sender != hook.owner()) revert Unauthorized();
+        if (recipient == address(0)) revert ZeroAddress();
+        for (uint256 i; i < currencies.length; ++i) {
+            poolManager.unlock(abi.encode(currencies[i], recipient));
+        }
     }
 
     /// @dev PoolManager only calls this vault back during its own collection unlock.

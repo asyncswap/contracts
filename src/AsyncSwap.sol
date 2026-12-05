@@ -221,6 +221,11 @@ contract AsyncSwap is BaseHook, EIP712 {
     /// @notice Start a two-step ownership transfer. The deployer (or a factory) should call this after
     ///         deployment to hand control to the intended fee recipient / governance address, which
     ///         then calls `acceptOwnership`.
+    /// @dev    The role carries every fee left in `feeVault` and every stray balance `sweep` could recover: the
+    ///         successor can collect them the moment it accepts, and nothing here settles them first. An outgoing
+    ///         owner who means to keep fees earned so far should `feeVault.collectMany` every fee-bearing currency
+    ///         and `sweep` stray balances before nominating; fees that accrue while the transfer is pending go to the
+    ///         successor.
     function transferOwnership(address newOwner) external onlyOwner {
         if (newOwner == address(0)) revert ZeroAddress();
         pendingOwner = newOwner;

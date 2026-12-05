@@ -134,7 +134,7 @@ contract NativeFillExactPaymentTest is Test {
         bytes32 id = _orderIdFor(alice, false, order.salt);
         (uint256 inputBefore, uint256 priceBefore) = hook.asyncOrderInfo(poolId, id);
         vm.prank(bob);
-        vm.expectRevert("msg.value != deposit + mevTax");
+        vm.expectRevert("msg.value < deposit + mevTax");
         router.fillOrder{value: value}(order, type(uint256).max, "");
         assertEq(bob.balance, fillerBefore, "filler keeps deposit");
         assertEq(alice.balance, makerBefore, "maker receives nothing");
@@ -145,17 +145,19 @@ contract NativeFillExactPaymentTest is Test {
         assertEq(priceAfter, priceBefore, "price unchanged");
     }
 
-    function test_loweredPrice_rejectsStaleDeposit() public {
+    /// A stale, higher deposit fills at the live price; the surplus goes back to the filler as native claims
+    /// (pre-audit L-02), never stranded in the Router or the hook.
+    function test_loweredPrice_refundsStaleDeposit() public {
         AsyncOrder memory order = _createNativeOutputOrder(1 ether, 1 ether);
         vm.prank(alice);
         hook.updatePrice(order, 0.6 ether);
-        _assertRejectedFill(order, 1 ether);
+        _assertRefundedFill(order, 1 ether, 0.6 ether);
     }
 
-    function test_inflatedStructPrice_rejectsOverpayment() public {
+    function test_inflatedStructPrice_refundsOverpayment() public {
         AsyncOrder memory order = _createNativeOutputOrder(1 ether, 0.6 ether);
         order.amountOutMin = 1 ether;
-        _assertRejectedFill(order, 1 ether);
+        _assertRefundedFill(order, 1 ether, 0.6 ether);
     }
 
     function test_underpayment_cannotConsumeDonatedEth() public {
@@ -164,13 +166,28 @@ contract NativeFillExactPaymentTest is Test {
         _assertRejectedFill(order, 0.6 ether);
     }
 
-    function testFuzz_overpaymentReverts(uint96 excess) public {
+    function testFuzz_overpaymentRefunded(uint96 excess) public {
         vm.assume(excess > 0);
         AsyncOrder memory order = _createNativeOutputOrder(1 ether, 0.6 ether);
         uint256 payment = 0.6 ether + uint256(excess);
         vm.deal(bob, payment);
         order.amountOutMin = payment;
-        _assertRejectedFill(order, payment);
+        _assertRefundedFill(order, payment, 0.6 ether);
+    }
+
+    function _assertRefundedFill(AsyncOrder memory order, uint256 value, uint256 livePrice) internal {
+        uint256 fillerBefore = bob.balance;
+        vm.prank(bob);
+        vm.expectEmit(address(router));
+        emit Router.MevTaxRefunded(bob, value - livePrice);
+        router.fillOrder{value: value}(order, type(uint256).max, "");
+        assertEq(fillerBefore - bob.balance, value, "filler sent value");
+        assertEq(manager.balanceOf(bob, 0), value - livePrice, "surplus refunded as native claims");
+        assertEq(manager.balanceOf(alice, 0), livePrice - _fee(livePrice), "maker paid the live price less fee");
+        assertEq(address(hook).balance, 0, "no stranded ETH in hook");
+        assertEq(address(router).balance, 0, "no stranded ETH in router");
+        (uint256 remaining,) = hook.asyncOrderInfo(poolId, _orderIdFor(alice, false, order.salt));
+        assertEq(remaining, 0, "order consumed");
     }
 
     function test_exactLivePrice_succeedsWithStaleStruct() public {

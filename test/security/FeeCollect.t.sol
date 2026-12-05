@@ -310,6 +310,37 @@ contract FeeCollectTest is Test {
 
     /* ---------------- mid-fill reentrancy cannot capture the unminted fee credit ---------------- */
 
+    /// Pre-audit L-01: `collectMany` drains every listed currency in one call, so an outgoing owner can settle the
+    /// vault before nominating a successor. Fees left behind pass with the role.
+    function test_collectMany_drainsVaultBeforeHandoff() public {
+        uint256 ethFee = _fillOneNativeOutputOrder();
+        uint256 tokFee = _fee(1 ether) + 100_000;
+        address successor = makeAddr("successor");
+
+        Currency[] memory cs = new Currency[](2);
+        cs[0] = eth;
+        cs[1] = tok;
+        vm.prank(bob);
+        vm.expectRevert(FeeVault.Unauthorized.selector);
+        vault.collectMany(cs, bob);
+        vm.expectRevert(FeeVault.ZeroAddress.selector);
+        vault.collectMany(cs, address(0));
+
+        vault.collectMany(cs, treasury);
+        assertEq(treasury.balance, ethFee, "outgoing owner got the ETH fees");
+        assertEq(erc20.balanceOf(treasury), tokFee, "outgoing owner got the token fees");
+        assertEq(manager.balanceOf(address(vault), eth.toId()), 0);
+        assertEq(manager.balanceOf(address(vault), tok.toId()), 0);
+
+        hook.transferOwnership(successor);
+        vm.prank(successor);
+        hook.acceptOwnership();
+        vm.prank(successor);
+        vault.collectMany(cs, successor);
+        assertEq(successor.balance, 0, "nothing earned before the handoff is left for the successor");
+        assertEq(erc20.balanceOf(successor), 0);
+    }
+
     function test_reentrantMaker_cannotSpendHookFeeCredit() public {
         ReenteringMaker m = new ReenteringMaker(router, hook, key, erc20);
         erc20.mint(address(m), 10 ether);

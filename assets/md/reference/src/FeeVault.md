@@ -1,6 +1,6 @@
 # FeeVault
 
-[Git Source](https://github.com/asyncswap/contracts/blob/19de7b313503f14cf5931e5bc16bd42698ddb96a/src/FeeVault.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/15609717090757d17a71119072dbe3a6999a3195/src/FeeVault.sol)
 
 Holds and redeems protocol fee claims, never maker escrow.
 
@@ -40,6 +40,12 @@ constructor(IPoolManager manager);
 
 The current protocol owner may redeem all fees of one currency.
 
+<i>
+  Fees belong to whoever owns the hook when they are collected, not to the owner when they accrued: an
+  outgoing owner must collect every fee-bearing currency (see `collectMany`) before the successor calls
+  `acceptOwnership`, or the successor can collect them.
+</i>
+
 ```solidity
 function collect(Currency currency, address recipient) external;
 ```
@@ -49,6 +55,26 @@ function collect(Currency currency, address recipient) external;
 | Name | Type | Description |
 | ---- | ---- | ----------- |
 | currency | `Currency` |  |
+| recipient | `address` |  |
+
+<a id="collectmany-currency-address" />
+
+### collectMany
+
+The current protocol owner may redeem all fees of several currencies in one call, for example to drain
+the vault before an ownership handoff. Fees accrue in native ETH (MEV tax), the numeraire (priority bids
+and protocol fees) and both currencies of every pool that has traded; the vault keeps no list of them,
+so the caller supplies it. A currency with no fees is skipped with a zero `FeesCollected`.
+
+```solidity
+function collectMany(Currency[] calldata currencies, address recipient) external;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| currencies | `Currency[]` |  |
 | recipient | `address` |  |
 
 <a id="unlockcallback-bytes" />

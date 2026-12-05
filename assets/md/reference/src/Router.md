@@ -1,6 +1,6 @@
 # Router
 
-[Git Source](https://github.com/asyncswap/contracts/blob/19de7b313503f14cf5931e5bc16bd42698ddb96a/src/Router.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/15609717090757d17a71119072dbe3a6999a3195/src/Router.sol)
 
 **Inherits:** EIP712, Multicall
 
@@ -27,8 +27,11 @@ Order creation and fills (`swap`, `swapWithSig`, `fillOrder`, `fillFromPoolLiqui
 ("Priority Is All You Need", Robinson & White): `mevTax()`, the transaction's priority fee per gas times
 `MEV_TAX_GAS`, in ETH on top of any native deposit, credited to the FeeVault as native claims. On a chain
 that orders by priority fee, searchers racing for the same position bid it up, so most of what they race
-for goes to the protocol; a transaction with no priority pays nothing. Inside `multicall`, which is not
-payable, a taxed action needs a transaction with no priority.
+for goes to the protocol; a transaction with no priority pays nothing. The tax is only known once the
+transaction is included (a legacy or fee-capped transaction's priority depends on the block's basefee),
+so `msg.value` may exceed the deposit plus the tax: the surplus goes back to the caller as native claims
+(ID 0), never left in the Router. Inside `multicall`, which is not payable, a taxed action needs a
+transaction with no priority.
 Flash fills (`fillOrderWithCallback`) charge the tax per fill as a PoolManager debt instead; see
 `IAsyncSwapCallback`.
 
@@ -90,7 +93,7 @@ bytes32 constant USER_LOCATION = 0x3dde20d9bf5cc25a9f487c6d6b54d3c19e3fa4738b91a
 keccak256("Router.AsyncFiller") - 1
 
 ```solidity
-bytes32 constant ASYNC_FILLER_LOCATION = 0xd972a937b59dc5cb8c692dd9f211e85afa8def4caee6e05b31db0f53e16d02e0;
+bytes32 constant ASYNC_FILLER_LOCATION = 0xd972a937b59dc5cb8c692dd9f211e85afa8def4caee6e05b31db0f53e16d02df;
 ```
 
 ### MAX_PRICE_LOCATION
@@ -103,10 +106,18 @@ bytes32 constant MAX_PRICE_LOCATION = 0x4c55dc387a28e25c0f47e7e08b319d1d04ef81ac
 
 ### MEV_TAX_LOCATION
 
-keccak256("Router.MevTax") - 1
+keccak256("Router.MevTax") - 1: `msg.value` beyond the deposit, the MEV tax plus any surplus to refund
 
 ```solidity
 bytes32 constant MEV_TAX_LOCATION = 0xe6251c15e22bdb44d13d4efeec6855e57f2b38fe36310ce3c709991726ed21da;
+```
+
+### MEV_TAX_PAYER_LOCATION
+
+keccak256("Router.MevTaxPayer") - 1: the caller whose `msg.value` beyond its deposit sits in MEV_TAX_LOCATION
+
+```solidity
+bytes32 constant MEV_TAX_PAYER_LOCATION = 0x1945fb444131af6613a85b459e385c9b3a6f789d0cffbbd3f441c0c8f1c47414;
 ```
 
 ## Functions
@@ -151,8 +162,10 @@ function mevTax() public view returns (uint256);
 ### \_chargeMevTax
 
 <i>
-  Requires `msg.value` to be `deposit` plus the MEV tax, and records the tax for the unlock callback,
-  which credits it to the FeeVault.
+  Requires `msg.value` to cover `deposit` plus the MEV tax and records what the caller sent beyond `deposit`
+  for the unlock callback, which pays the tax to the FeeVault and refunds the rest (see `_payMevTax`). The
+  sender fixes `msg.value` at signing but the tax depends on the inclusion block's basefee for legacy and
+  fee-capped transactions, so an exact match would revert them.
 </i>
 
 ```solidity
@@ -189,10 +202,11 @@ field is only read on cancel / updatePrice / fill paths (where the maker
 supplies the salt fetched from the indexer or event log).
 
 Native input (currency0 = address(0) and zeroForOne = true, OR currency1 =
-address(0) and zeroForOne = false) requires `msg.value == order.amountIn` —
+address(0) and zeroForOne = false) requires `msg.value` to cover `order.amountIn` —
 the router holds the ETH and settles it to PM during unlock. For ERC20 input
 the maker must approve the router for `amountIn` of the input token. Either way `msg.value`
-also carries the MEV tax (`mevTax()`, zero without a priority fee).
+also carries the MEV tax (`mevTax()`, zero without a priority fee); a surplus is refunded to the
+caller as native claims (ID 0).
 
 ```solidity
 function swap(AsyncOrder calldata order, bytes memory userData) external payable;
@@ -212,9 +226,9 @@ function swap(AsyncOrder calldata order, bytes memory userData) external payable
 Filler completes an open order, paying exactly the maker's live minimum. The maker
 receives it less the 0.02% trade fee, and the filler the input less 0.02%.
 For ERC20 output, approve the router for that amount. For native output,
-`msg.value` must equal the live minimum;
-a stale or excessive deposit reverts rather than stranding the difference. `msg.value`
-also carries the MEV tax (`mevTax()`, zero without a priority fee).
+`msg.value` must cover the live minimum plus the trade fee and the MEV tax (`mevTax()`, zero without a
+priority fee); a short deposit reverts, and a surplus (a stale, higher struct price or a smaller
+effective priority fee than expected) is refunded to the filler as native claims (ID 0).
 Native output is currency1 for zeroForOne, otherwise currency0.
 
 `maxPrice` caps the output the filler pays —
@@ -407,7 +421,7 @@ Retry a resting order against the pool's active Uniswap v4 LP positions.
 
 <i>
   The order is left untouched when the pool cannot fully fill it at its minimum output. `msg.value` is
-  the MEV tax.
+  the MEV tax; a surplus is refunded as native claims.
 </i>
 
 ```solidity
@@ -471,12 +485,33 @@ function _delegateFlashFills() private;
 ### \_payMevTax
 
 <i>
-  Credits a recorded MEV tax, held by the Router since the entry call, to the FeeVault as native claims.
+  Splits what the caller sent beyond its deposit, held by the Router since the entry call: the MEV tax
+  (`mevTax()` is fixed within a transaction) goes to the FeeVault and any surplus back to the caller, both as
+  native claims, so the Router keeps no ETH.
 </i>
 
 ```solidity
 function _payMevTax() private;
 ```
+
+<a id="_mintnativeclaims-address-uint256" />
+
+### \_mintNativeClaims
+
+<i>
+  `POOLMANAGER.mint(to, 0, amount)`: native claims (ID 0).
+</i>
+
+```solidity
+function _mintNativeClaims(address to, uint256 amount) private;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| to | `address` |  |
+| amount | `uint256` |  |
 
 <a id="_withdrawclaim-address-currency-uint256" />
 
@@ -601,8 +636,9 @@ event MevTaxPaid(address indexed payer, uint256 amount);
 
 ### MevTaxRefunded
 
-A flash filler overpaid the MEV tax and got `amount` wei back as native claims. Emitted by the flash-fill
-module (`FLASH_FILLS`) in this contract's context.
+A caller sent `amount` wei more than its deposit plus MEV tax and got it back as native claims (ID 0).
+Also emitted by the flash-fill module (`FLASH_FILLS`), in this contract's context, for a flash filler's
+surplus.
 
 ```solidity
 event MevTaxRefunded(address indexed filler, uint256 amount);

@@ -235,6 +235,12 @@ differences is reachable through a well-formed call:
   to the caller as native claims. `testFuzz_swap_sound` and `testFuzz_fillOrder_value_sound` check
   `msg.value >= required` instead of equality, and an ERC-20-output `fillOrder` no longer needs `msg.value == 0`.
 
+- **Trusted Router cannot be revoked.** The model's `setExecutor` never reverts. The hook now reverts
+  `CannotRevokeTrustedRouter` when a maker revokes the trusted Router, and writes nothing. `testFuzz_setExecutor_run`,
+  `_refines` and `_frame` check that revert for `executor == router && !allow` and the model's behaviour for every
+  other call; `testFuzz_isExecutor_refines` reaches a revoked-Router entry by storage write only. These tests failed
+  only when the fuzzer happened to pick the Router's address, so CI passed most runs.
+
 ## Halmos
 
 `FormalBase` deploys the hook from `type(AsyncSwap).creationCode`, not `vm.getCode`, so Halmos links

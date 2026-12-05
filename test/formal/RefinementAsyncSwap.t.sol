@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {FormalProbesA} from "./FormalProbesA.sol";
+import {AsyncSwap} from "@async-swap/AsyncSwap.sol";
 import {AsyncOrder} from "@async-swap/types/AsyncOrder.sol";
 import {PoolId} from "v4-core/types/PoolId.sol";
 
@@ -13,7 +14,8 @@ contract RefinementAsyncSwapFormalTest is FormalProbesA {
         public
     {
         PoolId p = PoolId.wrap(pid);
-        if (viaSetter) {
+        // The setter cannot revoke the trusted Router, so that entry is reached by storage write only.
+        if (viaSetter && !(executor == address(router) && !stored)) {
             vm.prank(maker);
             hook.setExecutor(p, executor, stored);
         } else {
@@ -26,15 +28,22 @@ contract RefinementAsyncSwapFormalTest is FormalProbesA {
     }
 
     /// @notice formal/Refinement/AsyncSwap.lean:57 — `setExecutor` never reverts; its one effect is the
-    ///         table write `isExecutor[msg.sender][executor] = allow` in pool `poolId`.
+    ///         table write `isExecutor[msg.sender][executor] = allow` in pool `poolId`. The model predates the
+    ///         trusted-Router rule: revoking `router` reverts `CannotRevokeTrustedRouter` and writes nothing.
     function testFuzz_setExecutor_run(address sender, bytes32 pid, address executor, bool allow, bool prior) public {
         PoolId p = PoolId.wrap(pid);
         bytes32 slot = _execSlot(p, sender, executor);
         vm.store(address(hook), slot, bytes32(uint256(prior ? 1 : 0)));
         vm.record();
         vm.prank(sender);
-        (bool ok,) = address(hook).call(abi.encodeCall(hook.setExecutor, (p, executor, allow)));
-        assertTrue(ok, "setExecutor never reverts");
+        (bool ok, bytes memory ret) = address(hook).call(abi.encodeCall(hook.setExecutor, (p, executor, allow)));
+        if (executor == address(router) && !allow) {
+            assertFalse(ok, "revoking the trusted Router reverts");
+            assertEq(bytes4(ret), AsyncSwap.CannotRevokeTrustedRouter.selector);
+            assertEq(uint256(vm.load(address(hook), slot)), prior ? 1 : 0, "entry unchanged");
+            return;
+        }
+        assertTrue(ok, "setExecutor never reverts for any other call");
         (, bytes32[] memory writes) = vm.accesses(address(hook));
         for (uint256 i; i < writes.length; i++) {
             assertEq(writes[i], slot, "only the caller's table entry is written");
@@ -57,6 +66,12 @@ contract RefinementAsyncSwapFormalTest is FormalProbesA {
         if (probeExecutor) e = executor;
         bool before = hook.isExecutor(poolId, m, e);
         vm.prank(sender);
+        if (executor == address(router) && !allow) {
+            vm.expectRevert(AsyncSwap.CannotRevokeTrustedRouter.selector);
+            hook.setExecutor(poolId, executor, allow);
+            assertEq(hook.isExecutor(poolId, m, e), before, "table unchanged");
+            return;
+        }
         hook.setExecutor(poolId, executor, allow);
         bool expected = (m == sender && e == executor) ? allow : before;
         assertEq(hook.isExecutor(poolId, m, e), expected, "table updated at (sender, executor) only");
@@ -76,6 +91,14 @@ contract RefinementAsyncSwapFormalTest is FormalProbesA {
 
         vm.record();
         vm.prank(sender);
+        if (executor == address(router) && !allow) {
+            vm.expectRevert(AsyncSwap.CannotRevokeTrustedRouter.selector);
+            hook.setExecutor(p, executor, allow);
+            (, bytes32[] memory writes) = vm.accesses(address(hook));
+            assertEq(writes.length, 0, "no storage written");
+            assertEq(hook.isExecutor(poolId, alice, address(router)), aliceRouter, "rows unchanged");
+            return;
+        }
         hook.setExecutor(p, executor, allow);
         _assertOnlyWrite(_execSlot(p, sender, executor));
 

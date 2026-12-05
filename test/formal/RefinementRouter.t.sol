@@ -52,7 +52,8 @@ contract RefinementRouterFormalTest is FormalProbesA {
 
     /// @notice formal/Refinement/Router.lean:155 — a `swap` that does not revert had >= 128 bytes of
     ///         userData, `msg.sender == owner`, UserParams `(owner, router, amountOutMin, priorityFee)` and
-    ///         `msg.value == amountIn` for native input, else 0.
+    ///         `msg.value >= amountIn` for native input (the MEV tax and any surplus ride on top; the surplus is
+    ///         refunded as native claims since pre-audit L-02).
     function testFuzz_swap_sound(SwapIn memory s) public {
         uint8 b = s.bad & s.noise; // each guard broken with probability 1/4
         if (b & 1 == 0) s.owner_ = s.sender;
@@ -84,7 +85,7 @@ contract RefinementRouterFormalTest is FormalProbesA {
             assertEq(s.w1, uint256(uint160(address(router))), "up.executor == router");
             assertEq(s.w2, o.amountOutMin, "up.amountOutMin == order.amountOutMin");
             assertEq(s.w3, o.priorityFee, "up.priorityFee == order.priorityFee");
-            assertEq(s.value, nativeIn ? o.amountIn : 0, "msg.value carries exactly a native input");
+            assertGe(s.value, nativeIn ? o.amountIn : 0, "msg.value covers a native input");
         }
     }
 
@@ -199,8 +200,9 @@ contract RefinementRouterFormalTest is FormalProbesA {
 
     /* --------------------------------- fillOrder -------------------------------- */
 
-    /// @notice formal/Refinement/Router.lean:380 — a `fillOrder` that does not revert sent exactly the live
-    ///         gross price when the output is native, and 0 for an ERC-20 output.
+    /// @notice formal/Refinement/Router.lean:380 — a `fillOrder` that does not revert sent at least the live
+    ///         gross price when the output is native. The model required exactly that (and 0 for an ERC-20 output);
+    ///         since pre-audit L-02 the Router refunds any surplus as native claims instead of reverting.
     function testFuzz_fillOrder_value_sound(
         address sender,
         AsyncOrder memory o,
@@ -226,9 +228,7 @@ contract RefinementRouterFormalTest is FormalProbesA {
         if (ok) {
             if (nativeOut) {
                 assertFalse(ovf, "gross did not overflow");
-                assertEq(value, g, "native output: msg.value == liveGross");
-            } else {
-                assertEq(value, 0, "ERC-20 output: msg.value == 0");
+                assertGe(value, g, "native output: msg.value >= liveGross");
             }
         }
     }

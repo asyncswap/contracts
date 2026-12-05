@@ -228,6 +228,13 @@ differences is reachable through a well-formed call:
   direct library calls, so `asyncMatching_setOrderingMode_direct_noPoolChange` holds only because
   every such call reverts. The test checks what can be observed: the hook's storage is unchanged.
 
+## Changed on purpose since the model
+
+- **MEV-tax surplus (2026-12-05 pre-audit, L-02).** The model's `swap` and `fillOrder` require an exact
+  `msg.value`: the native input or live gross price, plus the tax. The Router now accepts more and refunds the surplus
+  to the caller as native claims. `testFuzz_swap_sound` and `testFuzz_fillOrder_value_sound` check
+  `msg.value >= required` instead of equality, and an ERC-20-output `fillOrder` no longer needs `msg.value == 0`.
+
 ## Halmos
 
 `FormalBase` deploys the hook from `type(AsyncSwap).creationCode`, not `vm.getCode`, so Halmos links

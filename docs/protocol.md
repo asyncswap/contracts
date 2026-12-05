@@ -127,8 +127,11 @@ Refunds and cancels are not charged. See [dynamic fee ordering](dynamic-fee-orde
 **MEV tax.** The Router charges `mevTax()` on `swap`, `swapWithSig`, `fillOrder` and `fillFromPoolLiquidity`,
 and on every flash fill (the outer fill and each nested `fillOrderInCallback`). On a chain that orders
 transactions by priority fee, searchers racing for one position bid that fee up, and the tax turns most of the
-bid into protocol revenue. A transaction with no priority fee pays nothing. Plain actions pay it in `msg.value`;
-flash fills pay it in flash-accounting style, see [paying the MEV tax](flash-fills.md#paying-the-mev-tax).
+bid into protocol revenue. A transaction with no priority fee pays nothing. Plain actions pay it in `msg.value`,
+which must cover the deposit plus the tax; any surplus comes back to the caller as native claims (ID 0). A legacy or
+fee-capped transaction's priority fee depends on the inclusion block's basefee, so its sender cannot know the tax
+exactly and should round up (2026-12-05 pre-audit, L-02). Flash fills pay it in flash-accounting style, see
+[paying the MEV tax](flash-fills.md#paying-the-mev-tax).
 Cancels, claims, top-ups and `matchBook` are not taxed. A searcher can still race untaxed by
 repricing its own order and settling it with `matchBook`; no user loses funds that way, the protocol only
 collects less (acknowledged in the 2026-11-01 Pashov review, findings 4, 5, 6 and 9).
@@ -200,7 +203,7 @@ flowchart LR
         f1["fillOrderInCallback, matchBookInCallback:<br/>only msg.sender in the transient filler slot"]
     end
     subgraph OwnerRights["Protocol owner (two-step transfer)"]
-        o1["FeeVault.collect"]
+        o1["FeeVault.collect / collectMany<br/>(uncollected fees pass with the role)"]
         o2["sweep: hook's raw balance only"]
         o3["no pause, no upgrade, no setter, no escrow access"]
     end

@@ -58,10 +58,12 @@ audit/formal-mind.audit.json
 /docs/vocs.config.ts
 /docs/vocs.sidebar.ts
 
-# Audit: only the current scope and the index are tracked; earlier reports are at 2739d6c/audit/
+# Audit: only the index, the current scope and the 2026-12-05 pre-audit are tracked; earlier reports are at 2739d6c/audit/
 /audit/*
 !/audit/README.md
 !/audit/AUDIT_SCOPE_11_05_26.md
+!/audit/PRE_AUDIT_12_05_26.md
+!/audit/PRE_AUDIT_TRACHEV_12_05_26.pdf
 
 # Isolated Solar compiler validation artifacts
 out-solar/

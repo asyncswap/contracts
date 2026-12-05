@@ -425,7 +425,7 @@ contract AdversarialAssumptionsTest is SetupHook {
         vm.deal(address(router), 7 ether);
         AsyncOrder memory b = _order(1, actors[1], true, 1e8, 100e6);
         vm.prank(b.owner);
-        vm.expectRevert(bytes("msg.value != deposit + mevTax"));
+        vm.expectRevert(bytes("msg.value < deposit + mevTax"));
         router.swap{value: tax - 1}(
             b, abi.encode(AsyncSwap.UserParams(b.owner, address(router), b.amountOutMin, b.priorityFee))
         );

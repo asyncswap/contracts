@@ -51,6 +51,13 @@ fi
 cd "$ROOT"
 rm -rf "$ROOT/deployments/31337"
 
+# 01_DeployHook mines the hook salt with script/mine-hook-salt.ts, which needs the JS dependencies.
+if [[ ! -d "$ROOT/node_modules" ]]; then
+  command -v bun >/dev/null || { echo "bun is required to mine the hook salt: https://bun.sh" >&2; exit 1; }
+  echo "Installing JS dependencies (bun install)..."
+  bun install --frozen-lockfile >/dev/null
+fi
+
 # Permit2 at its canonical address, from the runtime the tests already use.
 permit2_code="0x$(python3 -c 'import re,sys; print(re.search(r"hex\"([0-9a-f]+)\"", open(sys.argv[1]).read()).group(1))' test/utils/Permit2Bytecode.sol)"
 cast rpc anvil_setCode "$PERMIT2" "$permit2_code" --rpc-url "$RPC" >/dev/null

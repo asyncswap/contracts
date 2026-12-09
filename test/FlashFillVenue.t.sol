@@ -153,3 +153,92 @@ contract FlashFillVenueTest is FlashFillTest {
 
     receive() external payable {}
 }
+
+/// @notice The same venue route with the Router's MEV tax on. `PoolArbFiller` pays the tax from its plain ETH balance
+///         inside the callback (via `AsyncSwapFlashFiller`), separately from the claims it burns for the venue swap.
+///         Inherits every test above, so the route is also checked with tax gas set but no priority fee.
+contract FlashFillVenueMevTaxTest is FlashFillVenueTest {
+    uint256 constant TAX_GAS = 100_000;
+    uint256 constant PRIORITY = 2 gwei;
+    uint256 constant TAX = TAX_GAS * PRIORITY;
+
+    function _mevTaxGas() internal pure override returns (uint256) {
+        return TAX_GAS;
+    }
+
+    function _priority() internal {
+        vm.fee(1 gwei);
+        vm.txGasPrice(1 gwei + PRIORITY);
+    }
+
+    function _vaultEth() internal view returns (uint256) {
+        return manager.balanceOf(address(hook.feeVault()), ETH.toId());
+    }
+
+    /// @notice A TOKEN ask with priority: `ethNeeded(1)` quotes the tax, the filler pays exactly that to the vault,
+    ///         and the USDC profit is the same as without the tax.
+    function test_poolArbTax_tokenAsk_paysExactTax() public withArb {
+        PoolKey memory venue = _venue(TOKEN, VENUE_FEE, PREMIUM_TICKS);
+        AsyncOrder memory order = _place(carol, tokenUsdc, TOKEN, 100 ether, 100 ether);
+        _priority();
+        assertEq(arb.ethNeeded(1), TAX, "quote");
+        vm.deal(arbOwner, TAX);
+
+        vm.prank(arbOwner);
+        arb.fill{value: TAX}(order, 100 ether, abi.encode(venue));
+
+        assertEq(_live(order), 0, "order closed");
+        assertEq(_vaultEth(), TAX, "tax to the vault");
+        assertEq(address(arb).balance, 0, "all ETH sent went to the tax");
+        assertEq(address(router).balance, 0);
+        assertGt(_claims(address(arb), USDC), 9 ether, "profit unchanged by the tax");
+    }
+
+    /// @notice A native ETH ask with priority: the filler burns its ETH claims for the swap and pays the tax from its
+    ///         ETH balance; the two do not mix.
+    function test_poolArbTax_nativeAsk_taxSeparateFromClaims() public withArb {
+        PoolKey memory venue = _venue(ETH, VENUE_FEE, PREMIUM_TICKS);
+        AsyncOrder memory order = _place(alice, ethUsdc, ETH, 10 ether, 10 ether);
+        _priority();
+        vm.deal(arbOwner, TAX + 3);
+
+        vm.prank(arbOwner);
+        arb.fill{value: TAX + 3}(order, 10 ether, abi.encode(venue));
+
+        assertEq(_live(order), 0, "order closed");
+        assertEq(_vaultEth(), _fee(10 ether) + TAX, "trade fee on the ETH input plus the tax");
+        assertEq(address(arb).balance, 3, "only the tax was spent");
+        assertEq(_claims(address(arb), ETH), 0, "all ETH claims sold");
+        assertGt(_claims(address(arb), USDC), 0.9 ether, "kept the spread");
+    }
+
+    /// @notice A filler that cannot cover the tax reverts the whole fill; the order stays open.
+    function test_poolArbTax_balanceTooLow_revertsAndKeepsOrder() public withArb {
+        PoolKey memory venue = _venue(TOKEN, VENUE_FEE, PREMIUM_TICKS);
+        AsyncOrder memory order = _place(carol, tokenUsdc, TOKEN, 100 ether, 100 ether);
+        _priority();
+        vm.deal(arbOwner, TAX - 1);
+
+        vm.prank(arbOwner);
+        vm.expectRevert(abi.encodeWithSelector(AsyncSwapFlashFiller.MevTaxBalanceTooLow.selector, TAX, TAX - 1));
+        arb.fill{value: TAX - 1}(order, 100 ether, abi.encode(venue));
+
+        assertEq(_live(order), 100 ether, "order still open");
+        assertEq(_vaultEth(), 0);
+    }
+
+    /// @notice ETH funded beforehand pays later fills; `ethNeeded` nets what the filler already holds.
+    function test_poolArbTax_prefundedBalance() public withArb {
+        PoolKey memory venue = _venue(TOKEN, VENUE_FEE, PREMIUM_TICKS);
+        AsyncOrder memory order = _place(carol, tokenUsdc, TOKEN, 100 ether, 100 ether);
+        vm.deal(address(arb), TAX);
+        _priority();
+        assertEq(arb.ethNeeded(1), 0, "already funded");
+
+        vm.prank(arbOwner);
+        arb.fill(order, 100 ether, abi.encode(venue));
+
+        assertEq(address(arb).balance, 0);
+        assertEq(_vaultEth(), TAX);
+    }
+}

@@ -91,8 +91,7 @@ contract FlashFill is Script {
         vm.stopBroadcast();
 
         // The maker rests an ask: sell 1 tETH for >= `ask` USDC through the Router.
-        AsyncOrder memory order =
-            AsyncOrder(hookKey, maker, !usdcIs0, SELL_AMOUNT, ask, PRIORITY_FEE, 0, bytes32(0));
+        AsyncOrder memory order = AsyncOrder(hookKey, maker, !usdcIs0, SELL_AMOUNT, ask, PRIORITY_FEE, 0, bytes32(0));
         vm.startBroadcast(MAKER_PK);
         hook.setExecutor(hookKey.toId(), address(router), true);
         asset.approve(address(router), SELL_AMOUNT);
@@ -214,10 +213,7 @@ contract FlashFill is Script {
     }
 
     /// @dev Rebuild the maker's latest order from its `AsyncOrderCreated` log (topics: sig, poolId, orderId, owner).
-    function _findOrder(PoolKey memory key, address maker, uint256 fromBlock)
-        internal
-        returns (AsyncOrder memory)
-    {
+    function _findOrder(PoolKey memory key, address maker, uint256 fromBlock) internal returns (AsyncOrder memory) {
         bytes32[] memory filter = new bytes32[](2);
         filter[0] = AsyncFiller.AsyncOrderCreated.selector;
         filter[1] = PoolId.unwrap(key.toId());

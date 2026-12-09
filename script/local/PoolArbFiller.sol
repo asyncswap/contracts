@@ -19,9 +19,7 @@ import {SwapParams} from "v4-core/types/PoolOperation.sol";
 contract PoolArbFiller is AsyncSwapFlashFiller {
     error RouteShort(uint256 out, uint256 owed);
 
-    constructor(IPoolManager manager, IAsyncSwapCallback router)
-        AsyncSwapFlashFiller(manager, router, msg.sender)
-    {}
+    constructor(IPoolManager manager, IAsyncSwapCallback router) AsyncSwapFlashFiller(manager, router, msg.sender) {}
 
     function _route(AsyncOrder calldata order, uint256 amountIn, uint256 amountOwed, bytes calldata data)
         internal

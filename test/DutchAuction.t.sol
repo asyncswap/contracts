@@ -30,18 +30,18 @@ contract DutchAuctionTest is FlashFillTest {
     function test_auction_premiumFallsToZero() public {
         (AsyncOrder memory a,,) = _auction();
         assertEq(hook.auctionPremium(a), 10 ether, "full premium in the start block");
-        vm.roll(block.number + 25);
+        vm.roll(vm.getBlockNumber() + 25);
         assertEq(hook.auctionPremium(a), 7.5 ether);
-        vm.roll(block.number + 25);
+        vm.roll(vm.getBlockNumber() + 25);
         assertEq(hook.auctionPremium(a), 5 ether);
-        vm.roll(block.number + 50);
+        vm.roll(vm.getBlockNumber() + 50);
         assertEq(hook.auctionPremium(a), 0, "none after the duration");
     }
 
     function test_auction_bookKeepsTheFloor() public {
         (AsyncOrder memory a,,) = _auction();
         assertEq(_minOut(a), 90 ether, "the order rests at the floor from the start");
-        vm.roll(block.number + 500);
+        vm.roll(vm.getBlockNumber() + 500);
         assertEq(_minOut(a), 90 ether, "and after the auction, with nothing stepped");
     }
 
@@ -92,7 +92,7 @@ contract DutchAuctionTest is FlashFillTest {
         vm.expectRevert();
         filler.run(a, 100 ether, _steps2(_fillStep(b), _fillStep(c)), 0);
 
-        vm.roll(block.number + 50);
+        vm.roll(vm.getBlockNumber() + 50);
         uint256 aliceToken = token.balanceOf(alice);
         filler.run(a, 95 ether, _steps2(_fillStep(b), _fillStep(c)), 0);
 
@@ -105,7 +105,7 @@ contract DutchAuctionTest is FlashFillTest {
     /// @notice The filler's maxPrice bounds floor plus premium.
     function test_auction_flashFillMaxPriceCoversPremium() public {
         (AsyncOrder memory a, AsyncOrder memory b, AsyncOrder memory c) = _auction();
-        vm.roll(block.number + 50); // floor 90 + premium 5
+        vm.roll(vm.getBlockNumber() + 50); // floor 90 + premium 5
         vm.expectRevert("Price exceeds maxPrice");
         filler.run(a, 94 ether, _steps2(_fillStep(b), _fillStep(c)), 0);
     }
@@ -118,7 +118,7 @@ contract DutchAuctionTest is FlashFillTest {
         vm.expectRevert();
         router.fillOrder(a, 90 ether, "");
 
-        vm.roll(block.number + 100);
+        vm.roll(vm.getBlockNumber() + 100);
         uint256 aliceToken = token.balanceOf(alice);
         vm.prank(bob);
         router.fillOrder(a, 90 ether, "");
@@ -129,7 +129,7 @@ contract DutchAuctionTest is FlashFillTest {
     function testFuzz_auction_premiumWithinRange(uint256 elapsed) public {
         (AsyncOrder memory a,,) = _auction();
         elapsed = bound(elapsed, 0, 200);
-        vm.roll(block.number + elapsed);
+        vm.roll(vm.getBlockNumber() + elapsed);
         uint256 got = hook.auctionPremium(a);
         assertLe(got, 10 ether);
         if (elapsed >= 100) assertEq(got, 0);

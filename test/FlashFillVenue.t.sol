@@ -151,6 +151,79 @@ contract FlashFillVenueTest is FlashFillTest {
         arb.asyncSwapFlashFill(order, 100 ether, 100 ether, abi.encode(venue));
     }
 
+    /// @notice A live Dutch auction raises what is owed above the minimum; the venue proceeds pay the premium to the
+    ///         maker and the filler keeps less.
+    function test_poolArb_paysAuctionPremium() public withArb {
+        PoolKey memory venue = _venue(TOKEN, VENUE_FEE, PREMIUM_TICKS);
+        AsyncOrder memory order = _place(carol, tokenUsdc, TOKEN, 100 ether, 100 ether);
+        vm.prank(carol);
+        hook.startAuction(order, 105 ether, 100);
+        uint256 premium = hook.auctionPremium(order);
+        assertEq(premium, 5 ether, "full premium in the start block");
+        uint256 carolUsdc = usdc.balanceOf(carol);
+
+        vm.prank(arbOwner);
+        arb.fill(order, 105 ether, abi.encode(venue));
+
+        assertEq(_live(order), 0, "order closed");
+        assertEq(usdc.balanceOf(carol) - carolUsdc, 100 ether - _fee(100 ether) + premium, "maker paid the premium");
+        uint256 profit = _claims(address(arb), USDC);
+        assertGt(profit, 4 ether, "kept the spread past the premium");
+        assertLt(profit, 5 ether);
+    }
+
+    /// @notice While the premium is more than the venue spread the fill is short; once it decays, the same fill works.
+    function test_poolArb_auctionPremium_shortUntilItDecays() public withArb {
+        PoolKey memory venue = _venue(TOKEN, VENUE_FEE, PREMIUM_TICKS);
+        AsyncOrder memory order = _place(carol, tokenUsdc, TOKEN, 100 ether, 100 ether);
+        vm.prank(carol);
+        hook.startAuction(order, 115 ether, 100);
+
+        vm.prank(arbOwner);
+        vm.expectPartialRevert(PoolArbFiller.RouteShort.selector);
+        arb.fill(order, 115 ether, abi.encode(venue));
+        assertEq(_live(order), 100 ether, "still open while short");
+
+        vm.roll(block.number + 50); // premium 15 -> 7.5, under the ~9.9 spread
+        vm.prank(arbOwner);
+        arb.fill(order, 115 ether, abi.encode(venue));
+        assertEq(_live(order), 0, "filled after the decay");
+    }
+
+    /// @notice The Router enforces the filler's `maxPrice` before any routing.
+    function test_poolArb_maxPriceBelowOwed_reverts() public withArb {
+        PoolKey memory venue = _venue(TOKEN, VENUE_FEE, PREMIUM_TICKS);
+        AsyncOrder memory order = _place(carol, tokenUsdc, TOKEN, 100 ether, 100 ether);
+
+        vm.prank(arbOwner);
+        vm.expectRevert(bytes("Price exceeds maxPrice"));
+        arb.fill(order, 100 ether - 1, abi.encode(venue));
+        assertEq(_live(order), 100 ether);
+    }
+
+    /// @notice For any order size and venue premium, a fill either closes the order with the maker paid and the filler
+    ///         holding only USDC profit, or reverts with `RouteShort` and changes nothing.
+    function testFuzz_poolArb_fillsOrRoutesShort(uint256 amount, uint256 premiumSteps) public withArb {
+        amount = bound(amount, 1 ether, 500 ether);
+        int24 premiumTicks = int24(int256(bound(premiumSteps, 0, 150))) * SPACING; // 0 to ~+16%
+        PoolKey memory venue = _venue(TOKEN, VENUE_FEE, premiumTicks);
+        AsyncOrder memory order = _place(carol, tokenUsdc, TOKEN, amount, amount);
+        uint256 carolUsdc = usdc.balanceOf(carol);
+
+        vm.prank(arbOwner);
+        try arb.fill(order, amount, abi.encode(venue)) {
+            assertEq(_live(order), 0, "order closed");
+            assertEq(usdc.balanceOf(carol) - carolUsdc, amount - _fee(amount), "maker paid its minimum");
+            assertGt(_claims(address(arb), USDC), 0, "profit");
+            assertEq(_claims(address(arb), TOKEN), 0, "all input sold");
+        } catch (bytes memory reason) {
+            assertEq(bytes4(reason), PoolArbFiller.RouteShort.selector, "only a short route may fail");
+            assertEq(_live(order), amount, "order still open");
+            assertEq(usdc.balanceOf(carol), carolUsdc, "maker unpaid");
+            assertEq(_claims(address(arb), USDC), 0);
+        }
+    }
+
     receive() external payable {}
 }
 

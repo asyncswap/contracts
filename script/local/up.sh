@@ -20,6 +20,8 @@ OWNER=0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
 CREATE2_DEPLOYER=0x4e59b44847b379578588920cA78FbF26c0B4956C
 PERMIT2=0x000000000022D473030F116dDEE9F6B43aC78BA3
 START_PRICE="${START_PRICE:-2500}"
+# Router MEV tax per gas of priority fee: 01_DeployHook requires it. Off locally unless set.
+export DEPLOY_MEV_TAX_GAS="${DEPLOY_MEV_TAX_GAS:-0}"
 mkdir -p "$STATE"
 
 if [[ "${1:-}" == "down" ]]; then

@@ -13,8 +13,9 @@ import {LPFeeLibrary} from "v4-core/libraries/LPFeeLibrary.sol";
 import {StateLibrary} from "v4-core/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/libraries/TickMath.sol";
 import {FullMath} from "v4-core/libraries/FullMath.sol";
-import {ModifyLiquidityParams} from "v4-core/types/PoolOperation.sol";
+import {ModifyLiquidityParams, SwapParams} from "v4-core/types/PoolOperation.sol";
 import {PoolModifyLiquidityTest} from "v4-core/test/PoolModifyLiquidityTest.sol";
+import {PoolSwapTest} from "v4-core/test/PoolSwapTest.sol";
 import {AsyncSwap} from "@async-swap/AsyncSwap.sol";
 import {Router} from "@async-swap/Router.sol";
 import {AsyncOrder} from "@async-swap/types/AsyncOrder.sol";
@@ -114,23 +115,23 @@ contract FlashFill is Script {
         console.log("maker ask, USDC for 1 tETH (6 dp):     ", ask);
     }
 
-    /// @dev Creates the venue pool VENUE_TICKS dearer than the hook pool (once per fee tier; a rerun reuses it at
-    ///      its current price) and adds liquidity from a throwaway LP contract funded with freshly minted tokens,
+    /// @dev Creates the venue pool VENUE_TICKS dearer than the hook pool (once per fee tier; a rerun swaps it back to
+    ///      that price) and adds liquidity from a throwaway LP contract funded with freshly minted tokens,
     ///      so account 0 holds nothing the fill could quietly draw on. Runs inside account 0's broadcast.
     function _setupVenue(PoolKey memory hookKey, PoolKey memory venue) internal {
         int24 venueTicks = int24(vm.envOr("VENUE_TICKS", int256(60))); // 1.0001^60 ≈ +0.6%
         (, int24 hookTick,,) = manager.getSlot0(hookKey.toId());
         // v4 prices currency1 in currency0; with USDC as currency0 a dearer asset is a lower tick.
         int24 venueTick = (hookTick / TICK_SPACING) * TICK_SPACING + (usdcIs0 ? -venueTicks : venueTicks);
-        (uint160 venueSqrt,,,) = manager.getSlot0(venue.toId());
-        if (venueSqrt == 0) manager.initialize(venue, TickMath.getSqrtPriceAtTick(venueTick));
-        else (, venueTick,,) = manager.getSlot0(venue.toId());
-        venueTick = (venueTick / TICK_SPACING) * TICK_SPACING;
-
-        PoolModifyLiquidityTest lp = new PoolModifyLiquidityTest(manager);
+        uint160 target = TickMath.getSqrtPriceAtTick(venueTick);
         address lpOwner = vm.addr(FILLER_PK);
         usdc.mint(lpOwner, 100_000_000e6);
         asset.mint(lpOwner, 100_000e18);
+        (uint160 venueSqrt,,,) = manager.getSlot0(venue.toId());
+        if (venueSqrt == 0) manager.initialize(venue, target);
+        else if (venueSqrt != target) _reprice(venue, venueSqrt, target);
+
+        PoolModifyLiquidityTest lp = new PoolModifyLiquidityTest(manager);
         usdc.approve(address(lp), type(uint256).max);
         asset.approve(address(lp), type(uint256).max);
         lp.modifyLiquidity(
@@ -140,6 +141,23 @@ contract FlashFill is Script {
             ),
             ""
         );
+    }
+
+    /// @dev A rerun reuses the venue pool for its fee tier, whose price earlier fills have moved (each sale of tETH
+    ///      cheapens it). Swap it back to `target`, exact-in with a price limit, so every run starts at the same spread.
+    function _reprice(PoolKey memory venue, uint160 current, uint160 target) internal {
+        PoolSwapTest swapper = new PoolSwapTest(manager);
+        usdc.approve(address(swapper), type(uint256).max);
+        asset.approve(address(swapper), type(uint256).max);
+        bool zeroForOne = target < current; // selling currency0 lowers the price
+        // Far more than the pool holds, so the price limit is what stops the swap.
+        swapper.swap(
+            venue,
+            SwapParams({zeroForOne: zeroForOne, amountSpecified: -1e30, sqrtPriceLimitX96: target}),
+            PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false}),
+            ""
+        );
+        console.log("venue pool re-priced to its target after earlier fills");
     }
 
     /* ------------------------------ phase 2 ------------------------------ */

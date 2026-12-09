@@ -90,3 +90,6 @@ __pycache__/
 
 # benchmark
 /benchmarks/
+
+# macOS Finder metadata
+.DS_Store

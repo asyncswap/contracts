@@ -56,7 +56,7 @@ contract FlashFillNativeTest is FlashFillTest {
         a = _place(alice, ethToken, TOKEN, 100 ether, 0.9 ether);
         vm.prank(alice);
         hook.startAuction(a, 1 ether, 100);
-        vm.roll(block.number + 50); // floor 0.9 + premium 0.05
+        vm.roll(vm.getBlockNumber() + 50); // floor 0.9 + premium 0.05
     }
 
     /// @notice The premium on an ETH-output order arrives as native claims, like the floor, not as a plain transfer.
@@ -98,7 +98,7 @@ contract FlashFillNativeTest is FlashFillTest {
         AsyncOrder memory a = _place(alice, ethToken, TOKEN, 100 ether, 0.9 ether);
         vm.prank(alice);
         hook.startAuction(a, 1 ether, 100);
-        vm.roll(block.number + 50);
+        vm.roll(vm.getBlockNumber() + 50);
         vm.etch(alice, address(new RefusesEth()).code);
 
         // Pay Alice 0.95 ETH claims for her 100 TOKEN, then sell 99 TOKEN to Bob for 2500 USDC to pay Carol.

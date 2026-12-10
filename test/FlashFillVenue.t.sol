@@ -184,7 +184,7 @@ contract FlashFillVenueTest is FlashFillTest {
         arb.fill(order, 115 ether, abi.encode(venue));
         assertEq(_live(order), 100 ether, "still open while short");
 
-        vm.roll(block.number + 50); // premium 15 -> 7.5, under the ~9.9 spread
+        vm.roll(vm.getBlockNumber() + 50); // premium 15 -> 7.5, under the ~9.9 spread
         vm.prank(arbOwner);
         arb.fill(order, 115 ether, abi.encode(venue));
         assertEq(_live(order), 0, "filled after the decay");

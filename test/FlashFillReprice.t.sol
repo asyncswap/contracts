@@ -132,7 +132,7 @@ contract FlashFillRepriceTest is FlashFillTest {
         AsyncOrder memory evil = _place(attacker, cbtUsdc, USDC, 200 ether, 10 ether);
         vm.prank(attacker);
         hook.startAuction(evil, 20 ether, 100);
-        vm.roll(block.number + 50);
+        vm.roll(vm.getBlockNumber() + 50);
         uint256 premium = hook.auctionPremium(evil);
         assertGt(premium, 0);
         uint256 owed = 10 ether + premium;
@@ -184,7 +184,7 @@ contract FlashFillRepriceTest is FlashFillTest {
         AsyncOrder memory evil = _place(attackerEth, ethUsdc, USDC, 200 ether, 0.1 ether);
         vm.prank(attackerEth);
         hook.startAuction(evil, 0.2 ether, 100);
-        vm.roll(block.number + 50);
+        vm.roll(vm.getBlockNumber() + 50);
         uint256 owed = 0.1 ether + hook.auctionPremium(evil);
         vm.etch(attackerEth, address(new RepricingMaker()).code);
         RepricingMaker(payable(attackerEth)).arm(hook, evil, 40 ether);

@@ -11,7 +11,7 @@ Fixed at deployment, with no setter:
 
 | | Unichain (130) | Base (8453) |
 |---|---|---|
-| Owner | `0xb1F0982E02f9F71E60512fd47471d76610CcB556` | `0x33ce69DA05c3ad30A3b525625F950fAda8673205` |
+| Owner | Safe `0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7` (2 of 3) | `0x33ce69DA05c3ad30A3b525625F950fAda8673205` |
 | USDC | `0x078D782b760474a361dDA0AF3839290b0EF57AD6` | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` |
 | PoolManager | `0x1F98400000000000000000000000000000000004` | `0x498581fF718922c3f8e6A244956aF099B2652b2b` |
 | MEV tax gas | 20,000,000 | 20,000,000 |
@@ -35,6 +35,7 @@ MEV tax gas is set per chain in `script/config/chains.json`.
   but no workload fit 100 crossing transactions into a 30-million-gas block.
   The observed first blocks held 44–51 single-fill transactions or 10–12
   eight-fill transactions. This capacity target remains unmet at that budget.
+- [ ] Deploy the Safe `0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7` on Unichain at the same address (Safe app: add network), then deploy with `DEPLOY_OWNER` set to it; `script/deploy.sh` otherwise uses the deployer account or `0xb1F0…B556`.
 - [ ] Rehearse the deployment on a Unichain and a Base fork, then pin and verify the bytecode.
 - [ ] Deploy `TokenClaims` and `NativeClaims` with the core contracts.
 - [ ] Ship claim redemption in the indexer and frontend.

@@ -20,7 +20,7 @@ never protects whoever started the exploit.
 | --- | --- |
 | Agreement version | SEAL Safe Harbor V3 |
 | Protocol name | Async Swap |
-| Asset recovery address | **TBD**: one Safe multisig per chain, able to receive a large share of TVL |
+| Asset recovery address | Base: Safe [`0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7`](https://app.safe.global/home?safe=base:0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7) (2 of 3). Other chains: **TBD** (this Safe is not deployed on Unichain) |
 | Security contacts | **TBD**: at least two channels (email and Signal or Telegram), watched during incidents |
 | Bounty percentage | **TBD**: 10% recommended, matching the bug bounty's critical payout |
 | Bounty cap (per whitehat) | **TBD** USD, matching the bug bounty's maximum payout |
@@ -70,7 +70,7 @@ Steps:
 
    ```bash
    AGREEMENT_DETAILS_PATH=script/config/safe-harbor.json \
-   AGREEMENT_OWNER=<owner safe> \
+   AGREEMENT_OWNER=0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7 \
    AGREEMENT_FACTORY=0xcf317fE605397bC3fae6DAD06331aE5154F277fF \
    CHAIN_VALIDATOR_ADDRESS=0xd01C76ccE414d9B0a294abAFD94feD2e0B88675D \
    ADOPT_TO_REGISTRY=false \
@@ -80,15 +80,15 @@ Steps:
    Run it from a checkout of `security-alliance/safe-harbor` at `v3.0`.
 3. Verify the deployed agreement: call `getDetails()` and compare the scope, each recovery address, the contacts
    and the bounty with this page.
-4. Register it from the protocol owner Safe: in the Transaction Builder, call
+4. Register it from the Safe (`0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7` on Base): in the Transaction Builder, call
    `SafeHarborRegistry.adoptSafeHarbor(<agreement>)`. The registry records the caller as the adopter, so it must be
    the owner Safe. Simulate first and check for a `SafeHarborAdoption` event with the Safe as `adopter`.
-5. Check `getAgreement(<owner safe>)` returns the agreement, then fill in its address below.
+5. Check `getAgreement(0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7)` returns the agreement, then fill in its address below.
 
 | Field | Value |
 | --- | --- |
 | Agreement address | **TBD** |
-| Adopter | **TBD** (owner Safe) |
+| Adopter | Safe `0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7` on Base |
 | Registration transaction | **TBD** |
 
 ## Terms of Service and announcement

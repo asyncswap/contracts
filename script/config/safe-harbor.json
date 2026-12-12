@@ -2,7 +2,7 @@
     "protocolName": "Async Swap",
     "agreementURI": "TBD: durable link to the adopted V3 agreement",
     "contactDetails": [
-        { "name": "Security Team", "contact": "TBD" }
+        { "name": "Async Swap Security", "contact": "support@asyncswap.org" }
     ],
     "bountyTerms": {
         "bountyPercentage": 10,

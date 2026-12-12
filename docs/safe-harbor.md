@@ -21,7 +21,7 @@ never protects whoever started the exploit.
 | Agreement version | SEAL Safe Harbor V3 |
 | Protocol name | Async Swap |
 | Asset recovery address | Base: Safe [`0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7`](https://app.safe.global/home?safe=base:0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7) (2 of 3). Other chains: **TBD** (this Safe is not deployed on Unichain) |
-| Security contacts | **TBD**: at least two channels (email and Signal or Telegram), watched during incidents |
+| Security contacts | support@asyncswap.org. Add a second channel (Signal or Telegram) watched during incidents: **TBD** |
 | Bounty percentage | **TBD**: 10% recommended, matching the bug bounty's critical payout |
 | Bounty cap (per whitehat) | **TBD** USD, matching the bug bounty's maximum payout |
 | Aggregate bounty cap | **TBD** (optional). If set, `retainable` must be `false` |

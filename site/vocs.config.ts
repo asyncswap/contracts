@@ -50,7 +50,10 @@ export default defineConfig({
     { text: 'Governance', link: '/governance' },
     {
       text: 'Security',
-      items: [{ text: 'Audit scope', link: '/audit/scope' }],
+      items: [
+        { text: 'Audit scope', link: '/audit/scope' },
+        { text: 'Whitehat Safe Harbor', link: '/security/safe-harbor' },
+      ],
     },
     {
       text: 'Contract reference',

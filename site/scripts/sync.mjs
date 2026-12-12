@@ -29,6 +29,7 @@ const routes = {
   'docs/deployments.md': '/deployments',
   'docs/governance.md': '/governance',
   'audit/AUDIT_SCOPE_11_05_26.md': '/audit/scope',
+  'docs/safe-harbor.md': '/security/safe-harbor',
 }
 
 // One-line summaries for the generated guides: vocs reads them from frontmatter into llms.txt.
@@ -42,6 +43,7 @@ const descriptions = {
   '/protocol/dynamic-fee-ordering': 'How Async Swap captures backrun MEV with a dynamic fee on pool fills that move the price back, split between LPs and the protocol.',
   '/deployments': 'Contract addresses and faucets for the three testnets (Unichain Sepolia, Robinhood Chain testnet, Elysium testnet); no mainnet yet. Also at /deployments.json.',
   '/governance': 'The ASWAP governance token: one address on Base, Ethereum, Optimism and Unichain, fixed 1B supply, bridging routes, delegation and voting, permits and flash loans.',
+  '/security/safe-harbor': 'SEAL Whitehat Safe Harbor: scope, bounty terms, on-chain registration and how whitehats rescue funds during an active exploit.',
   '/audit/scope': 'Audit scope: frozen commit, files in scope, trust assumptions, known issues and the status of every previous finding.',
 }
 
@@ -91,6 +93,7 @@ function deployments() {
 function syncGuides() {
   reset(join(pages, 'protocol'))
   reset(join(pages, 'audit'))
+  reset(join(pages, 'security'))
   for (const [file, route] of Object.entries(routes)) {
     if (route === '/') continue // the home page is written by hand
     const out = join(pages, `${route.slice(1)}.md`)

@@ -38,6 +38,7 @@ MEV tax gas is set per chain in `script/config/chains.json`.
 - [ ] Rehearse the deployment on a Unichain and a Base fork, then pin and verify the bytecode.
 - [ ] Deploy `TokenClaims` and `NativeClaims` with the core contracts.
 - [ ] Ship claim redemption in the indexer and frontend.
+- [ ] Adopt SEAL Whitehat Safe Harbor: decide the TBD terms, then register the agreement ([`docs/safe-harbor.md`](docs/safe-harbor.md)).
 
 `script/check-mainnet-readiness.sh` exits non-zero until all of this is done.
 

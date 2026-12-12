@@ -1,6 +1,6 @@
 # IncomingMatching
 
-[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/libraries/IncomingMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/libraries/IncomingMatching.sol)
 
 Fund a crossing arrival, match it in memory, then index only its remainder.
 

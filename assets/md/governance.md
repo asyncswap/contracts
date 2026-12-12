@@ -1,20 +1,20 @@
 # Governance token (ASWAP)
 
 ASWAP is the Async Swap governance token. It has one address on every chain it lives on, a fixed supply of
-1,000,000,000, and voting, permits and flash loans built in. Manage it at
+1,000,000,000, and voting and permits built in. Manage it at
 [governance.asyncswap.org](https://governance.asyncswap.org): see supply on each chain, bridge ASWAP, track
 withdrawals and delegate votes.
 
 ## Address
 
-`0xAAAa13D374d9df074C027d313f317917424dAaAA`
+`0xaaaA3A4Ec6e57C79a5ac5174d907Ab0D844fAAaA`
 
 | Chain | Chain id | Explorer |
 | --- | --- | --- |
-| Base | 8453 | [basescan.org](https://basescan.org/token/0xAAAa13D374d9df074C027d313f317917424dAaAA) |
-| Ethereum | 1 | [etherscan.io](https://etherscan.io/token/0xAAAa13D374d9df074C027d313f317917424dAaAA) |
-| Optimism | 10 | [optimistic.etherscan.io](https://optimistic.etherscan.io/token/0xAAAa13D374d9df074C027d313f317917424dAaAA) |
-| Unichain | 130 | [uniscan.xyz](https://uniscan.xyz/token/0xAAAa13D374d9df074C027d313f317917424dAaAA) |
+| Base | 8453 | [basescan.org](https://basescan.org/token/0xaaaA3A4Ec6e57C79a5ac5174d907Ab0D844fAAaA) |
+| Ethereum | 1 | [etherscan.io](https://etherscan.io/token/0xaaaA3A4Ec6e57C79a5ac5174d907Ab0D844fAAaA) |
+| Optimism | 10 | [optimistic.etherscan.io](https://optimistic.etherscan.io/token/0xaaaA3A4Ec6e57C79a5ac5174d907Ab0D844fAAaA) |
+| Unichain | 130 | [uniscan.xyz](https://uniscan.xyz/token/0xaaaA3A4Ec6e57C79a5ac5174d907Ab0D844fAAaA) |
 
 | Field | Value |
 | --- | --- |
@@ -22,7 +22,7 @@ withdrawals and delegate votes.
 | Symbol | ASWAP |
 | Decimals | 18 |
 | Total supply | 1,000,000,000 ASWAP, across all chains |
-| Contract | `AsyncSwapV2` |
+| Contract | `AsyncSwapGovernance` |
 
 The token was deployed with CREATE2, using the same bytecode, constructor argument and salt on each chain, so the
 address is identical everywhere. Use only this address: any other contract calling itself ASWAP is not the
@@ -30,7 +30,7 @@ token.
 
 ## Supply
 
-The full 1B was minted once, on Base, at deployment. No one can mint more. Bridging burns ASWAP on the chain it
+The full 1B was minted once, on Ethereum, at deployment. No one can mint more. Bridging burns ASWAP on the chain it
 leaves and mints the same amount on the chain it arrives at, so nothing is escrowed. The total across the four
 chains is always 1B. While a transfer is in flight, it has been burned on the source chain and not yet minted on
 the destination, so the per-chain totals can add up to less than 1B for that time.
@@ -59,14 +59,10 @@ The governance app runs all of these steps, including prove and finalize.
 
 **Who can mint and burn:**
 
-* On Base, Optimism and Unichain: that chain's L2StandardBridge (`0x4200000000000000000000000000000000000010`)
-  and the SuperchainTokenBridge (`0x4200000000000000000000000000000000000028`).
-* On Ethereum: the L1StandardBridge of Base, Optimism and Unichain. Each one mints only when it finalizes a
-  withdrawal from its own chain, where the tokens were already burned.
+* On Base, Optimism and Unichain: that chain's L2StandardBridge (`0x4200000000000000000000000000000000000010`).
+* On Ethereum: the L1StandardBridge of Base, Optimism and Unichain. Each one burns on a deposit to its chain and
+  mints only when it finalizes a withdrawal from its own chain, where the tokens were already burned.
 * On any other chain: no one.
-
-Direct L2-to-L2 transfers through the SuperchainTokenBridge (ERC-7802) are built in and will work once Superchain
-interop is live on mainnet. Until then, use the routes above.
 
 ## Voting
 
@@ -80,12 +76,31 @@ its holder delegates, either to someone else or to themselves. Delegate in the g
   balance, and the voting power with it once the receiver has delegated on the destination chain.
 * No governor contract is deployed yet. The token records voting power for one to use.
 
-## Permits and flash loans
+Votes are counted on [Snapshot](https://snapshot.box/#/s\:asyncswap.eth) with the `erc20-votes` strategy on
+Ethereum.
 
-* **Permit (ERC-2612):** approve with a signature instead of a transaction. The EIP-712 domain name is
-  `Async Swap`.
-* **Flash loans (ERC-3156):** `flashLoan` mints ASWAP to the borrower and burns it when it is repaid in the same
-  transaction. There is no fee.
+## Permits
+
+**Permit (ERC-2612):** approve with a signature instead of a transaction. The EIP-712 domain name is
+`Async Swap`.
+
+## Migration from the previous token
+
+The previous ASWAP (`0xAAAa13D374d9df074C027d313f317917424dAaAA`) is retired. Holders at the snapshot migrate 1:1 on the Migrate tab of
+[governance.asyncswap.org](https://governance.asyncswap.org/app#migrate). Old ASWAP is sent to `0x…dEaD`.
+
+| Chain | Migrator | Pays |
+| --- | --- | --- |
+| Ethereum | `0xfc7652ec1b1915523958D7eDe8f4fa40df47dB37` | new ASWAP in the same transaction |
+| Base | `0x2BFe49ad1e0cc231e125c98B5E8922b6D08121B7` | new ASWAP on Ethereum, from the treasury Safe |
+
+Each wallet can migrate up to its snapshot balance, checked against a Merkle root. Old ASWAP acquired after the
+snapshot cannot be migrated.
+
+## Ownership
+
+The supply and both migrators are held by the Async Swap 2-of-3 Safe
+`0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7`.
 
 ## Security
 

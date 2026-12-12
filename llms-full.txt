@@ -17,6 +17,7 @@ Sitemap:
 - [Deployments](/deployments): Contract addresses and faucets for the three testnets (Unichain Sepolia, Robinhood Chain testnet, Elysium testnet); no mainnet yet. Also at /deployments.json.
 - [Governance token (ASWAP)](/governance): The ASWAP governance token: one address on Base, Ethereum, Optimism and Unichain, fixed 1B supply, bridging routes, delegation and voting, permits and flash loans.
 - [Audit scope: Async Swap (2026-11-05)](/audit/scope): Audit scope: frozen commit, files in scope, trust assumptions, known issues and the status of every previous finding.
+- [Whitehat Safe Harbor](/security/safe-harbor): SEAL Whitehat Safe Harbor: scope, bounty terms, on-chain registration and how whitehats rescue funds during an active exploit.
 - [Contract reference](/reference/): Contracts, libraries, interfaces and types, generated from the NatSpec in src/.
 - [AsyncSwap](/reference/src/AsyncSwap): Uniswap v4 hook that converts an exact-input swap into an open async order: the maker deposits their input via `_beforeSwap`. Crossing orders settle directly at the resting limit; fillers settle unmatched orders.
 - [FeeVault](/reference/src/FeeVault): Holds and redeems protocol fee claims, never maker escrow.
@@ -1884,6 +1885,114 @@ Unichain Sepolia uses test USDC; Robinhood testnet uses test USDG. See [deployme
 for addresses, receipt blocks and release evidence. Testnet deployment does not clear the mainnet audit gate.
 See [mainnet readiness](https://github.com/asyncswap/contracts/blob/main/MAINNET_READINESS.md) for the remaining audit and operational gates.
 
+# Whitehat Safe Harbor
+
+> **Status: not adopted yet.** This page is the plan for adopting the
+> [SEAL Whitehat Safe Harbor Agreement](https://frameworks.securityalliance.org/safe-harbor/overview) (V3) at
+> mainnet launch. Values marked **TBD** must be decided before adoption.
+
+## What it is
+
+Safe Harbor lets whitehats rescue funds from Async Swap contracts **during an active or imminent exploit**: an
+attack in the mempool, or one that has already drained some funds. The whitehat sends the rescued funds to our
+recovery address and may keep a capped bounty. They act under a legal agreement we published ahead of time, so
+they don't have to wait for permission while funds drain.
+
+It is not a bug bounty. Vulnerabilities found before an exploit go through responsible disclosure. The agreement
+never protects whoever started the exploit.
+
+## Scope
+
+| Term | Value |
+| --- | --- |
+| Agreement version | SEAL Safe Harbor V3 |
+| Protocol name | Async Swap |
+| Asset recovery address | **TBD**: one Safe multisig per chain, able to receive a large share of TVL |
+| Security contacts | **TBD**: at least two channels (email and Signal or Telegram), watched during incidents |
+| Bounty percentage | **TBD**: 10% recommended, matching the bug bounty's critical payout |
+| Bounty cap (per whitehat) | **TBD** USD, matching the bug bounty's maximum payout |
+| Aggregate bounty cap | **TBD** (optional). If set, `retainable` must be `false` |
+| Retainable | **TBD**: whether a whitehat may deduct the bounty from the rescued funds |
+| Identity | **TBD**: anonymous, pseudonymous or KYC |
+| Agreement URI | **TBD**: durable link to the exact adopted agreement text |
+
+### Accounts in scope
+
+Chains use CAIP-2 ids. Each chain lists the hook, `Router` and `FeeVault` from the per-chain registry in
+[`deployments/`](https://github.com/asyncswap/contracts/blob/main/deployments). Pools and orders live inside the hook's PoolManager accounting, so the hook is
+where user funds sit.
+
+| Chain | CAIP-2 | Accounts | Child contract scope |
+| --- | --- | --- | --- |
+| Base | `eip155:8453` | `AsyncSwap`, `Router`, `FeeVault` | `None` for each listed address |
+| Unichain | `eip155:130` | same, after mainnet deployment | `None` |
+| Robinhood Chain | **TBD** | same, after mainnet deployment | `None` |
+| Arc | **TBD** | same, after mainnet deployment | `None` |
+
+Use `All` instead on the deployer address if future hooks should be covered without editing the agreement. When a
+new hook is deployed, add it with the V3 `addChains` script, or `addOrSetChains` to replace an entry, and read back
+the result with `getDetails()`.
+
+## On-chain registration
+
+The V3 contracts are deployed with CREATE3 at the same address on every chain where V3 is live:
+
+| Contract | Address |
+| --- | --- |
+| `SafeHarborRegistry` | `0x326733493E143b8904716E7A64A9f4fb6A185a2c` |
+| `AgreementFactory` | `0xcf317fE605397bC3fae6DAD06331aE5154F277fF` |
+| `ChainValidator` (proxy) | `0xd01C76ccE414d9B0a294abAFD94feD2e0B88675D` |
+
+As of 2026-12-12 the registry has code on Base and **none on Unichain**. Check Robinhood Chain and Arc before
+relying on them. One agreement can list every chain, so we register it once on a chain where the registry exists
+(Base). Its scope still covers the other chains.
+
+Steps:
+
+1. Fill [`script/config/safe-harbor.json`](https://github.com/asyncswap/contracts/blob/main/script/config/safe-harbor.json). It follows SEAL's
+   [V3 example](https://github.com/security-alliance/safe-harbor/blob/v3.0/registry-contracts/examples/agreementDetails.json).
+   Replace every placeholder.
+2. Deploy the agreement without registering it, using SEAL's
+   [`AdoptSafeHarbor.s.sol`](https://github.com/security-alliance/safe-harbor/blob/v3.0/registry-contracts/script/AdoptSafeHarbor.s.sol):
+
+   ```bash
+   AGREEMENT_DETAILS_PATH=script/config/safe-harbor.json \
+   AGREEMENT_OWNER=<owner safe> \
+   AGREEMENT_FACTORY=0xcf317fE605397bC3fae6DAD06331aE5154F277fF \
+   CHAIN_VALIDATOR_ADDRESS=0xd01C76ccE414d9B0a294abAFD94feD2e0B88675D \
+   ADOPT_TO_REGISTRY=false \
+   forge script script/AdoptSafeHarbor.s.sol --rpc-url base --broadcast
+   ```
+
+   Run it from a checkout of `security-alliance/safe-harbor` at `v3.0`.
+3. Verify the deployed agreement: call `getDetails()` and compare the scope, each recovery address, the contacts
+   and the bounty with this page.
+4. Register it from the protocol owner Safe: in the Transaction Builder, call
+   `SafeHarborRegistry.adoptSafeHarbor(<agreement>)`. The registry records the caller as the adopter, so it must be
+   the owner Safe. Simulate first and check for a `SafeHarborAdoption` event with the Safe as `adopter`.
+5. Check `getAgreement(<owner safe>)` returns the agreement, then fill in its address below.
+
+| Field | Value |
+| --- | --- |
+| Agreement address | **TBD** |
+| Adopter | **TBD** (owner Safe) |
+| Registration transaction | **TBD** |
+
+## Terms of Service and announcement
+
+* Add the user consent clause from Exhibit D of the
+  [V3 agreement](https://github.com/security-alliance/safe-harbor/blob/v3.0/documents/agreement.md#the-agreement)
+  to the app's Terms of Service, with the adoption date and the agreement link.
+* Announce the adoption, link this page, and list Async Swap on the
+  [SEAL Safe Harbor dashboard](https://safeharbor.securityalliance.org/).
+
+## For whitehats
+
+If Async Swap is being exploited right now and you can rescue funds, follow SEAL's
+[whitehat rescue guide](https://frameworks.securityalliance.org/safe-harbor/whitehat). Send rescued funds only to
+the recovery address for that chain, listed in the registered agreement. Notify our security contacts as the
+agreement requires. To report a vulnerability that is not being exploited, use responsible disclosure instead.
+
 # Contract reference
 
 These pages are generated by `forge doc` from the NatSpec comments in
@@ -1905,7 +2014,7 @@ match the code on `main`. Each page links to its source file.
 
 # AsyncSwap
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/AsyncSwap.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/AsyncSwap.sol)
 
 **Inherits:** [BaseHook](/reference/src/BaseHook), EIP712
 
@@ -3450,7 +3559,7 @@ struct UserParams {
 
 # FeeVault
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/FeeVault.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/FeeVault.sol)
 
 Holds and redeems protocol fee claims, never maker escrow.
 
@@ -3583,7 +3692,7 @@ error ZeroAddress();
 
 # ImmutableState
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/ImmutableState.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/ImmutableState.sol)
 
 **Title:** Immutable State
 
@@ -3635,7 +3744,7 @@ error NotPoolManager();
 
 # MatchingEngine
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/MatchingEngine.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/MatchingEngine.sol)
 
 **Title:** MatchingEngine
 
@@ -4108,7 +4217,7 @@ struct Book {
 
 # NativeClaims
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/NativeClaims.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/NativeClaims.sol)
 
 Redeems the caller's PoolManager native ETH claims to a chosen recipient.
 
@@ -4230,7 +4339,7 @@ error ReentrantRedemption();
 
 # Router
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/Router.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/Router.sol)
 
 **Inherits:** EIP712, Multicall
 
@@ -5007,7 +5116,7 @@ enum ActionType {
 
 # RouterFlashFills
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/RouterFlashFills.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/RouterFlashFills.sol)
 
 **Inherits:** [IAsyncSwapCallback](/reference/src/interfaces/IAsyncSwapCallback)
 
@@ -5483,7 +5592,7 @@ error MevTaxUnpaid(uint256 owed);
 
 # TokenClaims
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/TokenClaims.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/TokenClaims.sol)
 
 Redeems the caller's PoolManager currency claims to a chosen recipient.
 
@@ -5607,7 +5716,7 @@ error ReentrantRedemption();
 
 # BaseHook
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/BaseHook.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/BaseHook.sol)
 
 **Inherits:** IHooks, [ImmutableState](/reference/src/ImmutableState)
 
@@ -6267,7 +6376,7 @@ error HookNotImplemented();
 
 # IFeeOwner
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/FeeVault.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/FeeVault.sol)
 
 ## Functions
 
@@ -6287,7 +6396,7 @@ function owner() external view returns (address);
 
 # IAsyncSwapCallback
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/interfaces/IAsyncSwapCallback.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/interfaces/IAsyncSwapCallback.sol)
 
 **Title:** IAsyncSwapCallback
 
@@ -6404,7 +6513,7 @@ function mevTaxOwed() external view returns (uint256);
 
 # IAsyncSwapFlashFiller
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/interfaces/IAsyncSwapFlashFiller.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/interfaces/IAsyncSwapFlashFiller.sol)
 
 **Title:** IAsyncSwapFlashFiller
 
@@ -6445,7 +6554,7 @@ function asyncSwapFlashFill(AsyncOrder calldata order, uint256 amountIn, uint256
 
 # ISignatureTransfer
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/interfaces/ISignatureTransfer.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/interfaces/ISignatureTransfer.sol)
 
 **Title:** ISignatureTransfer
 
@@ -6538,7 +6647,7 @@ struct SignatureTransferDetails {
 
 # IIncomingLiquidity
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/libraries/IncomingMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/libraries/IncomingMatching.sol)
 
 <i>
   The hook's existing self-call boundary rolls back a failed LP attempt atomically.
@@ -6564,7 +6673,7 @@ function fillOrderFromPoolLiquidity(AsyncOrder calldata order, bytes32 id, uint1
 
 # AsyncFiller
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/libraries/AsyncFiller.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/libraries/AsyncFiller.sol)
 
 **Title:** AsyncFiller
 
@@ -7667,7 +7776,7 @@ struct Book {
 
 # AsyncMatching
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/libraries/AsyncMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/libraries/AsyncMatching.sol)
 
 Linked matching module operating on the hook's order and radix-book storage.
 
@@ -8540,7 +8649,7 @@ struct UpdateParams {
 
 # ClaimTransfers
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/libraries/ClaimTransfers.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/libraries/ClaimTransfers.sol)
 
 <i>
   At most 16 makers and the FeeVault can each receive two currencies in eight matches.
@@ -8620,7 +8729,7 @@ struct Batch {
 
 # CurrencySettler
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/libraries/CurrencySettler.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/libraries/CurrencySettler.sol)
 
 **Title:** CurrencySettler
 
@@ -8671,7 +8780,7 @@ function take(Currency currency, IPoolManager manager, address recipient, uint25
 
 # DutchAuction
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/libraries/DutchAuction.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/libraries/DutchAuction.sol)
 
 **Title:** DutchAuction
 
@@ -8855,7 +8964,7 @@ struct Auction {
 
 # DynamicFeeOrdering
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/libraries/DynamicFeeOrdering.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/libraries/DynamicFeeOrdering.sol)
 
 **Title:** Dynamic fee ordering on pool-liquidity fills
 
@@ -9003,7 +9112,7 @@ event PoolPriceObserved(
 
 # EligiblePrice
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/libraries/EligiblePrice.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/libraries/EligiblePrice.sol)
 
 Exact-price summaries on a priority-key radix tree.
 
@@ -9182,7 +9291,7 @@ struct Ratio {
 
 # IncomingMatching
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/libraries/IncomingMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/libraries/IncomingMatching.sol)
 
 Fund a crossing arrival, match it in memory, then index only its remainder.
 
@@ -9570,7 +9679,7 @@ function _reduce(
 
 # MultiAsset
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/libraries/MultiAsset.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/libraries/MultiAsset.sol)
 
 **Title:** MultiAsset
 
@@ -9933,7 +10042,7 @@ struct PoolConfig {
 
 # OrderSignatures
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/libraries/OrderSignatures.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/libraries/OrderSignatures.sol)
 
 **Title:** OrderSignatures
 
@@ -10188,7 +10297,7 @@ function hashCancel(
 
 # PriorityFeeUpdates
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/libraries/PriorityFeeUpdates.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/libraries/PriorityFeeUpdates.sol)
 
 Funded priority amendments, linked separately to keep the hook within EIP-170.
 
@@ -10243,7 +10352,7 @@ event AsyncOrderPriorityFeeUpdated(
 
 # RadixPriceTree
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/libraries/RadixPriceTree.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/libraries/RadixPriceTree.sol)
 
 Patricia radix index for uint128 price levels. Inserts and removals
 traverse at most 128 branch bits; each distinct price creates one
@@ -10459,7 +10568,7 @@ struct Tree {
 
 # TickBitmap
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/libraries/TickBitmap.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/libraries/TickBitmap.sol)
 
 Three-level occupancy bitmap for the bounded tick-key domain.
 
@@ -10593,7 +10702,7 @@ struct Tree {
 
 # TickPrice
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/libraries/TickPrice.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/libraries/TickPrice.sol)
 
 Book levels on Uniswap v4 ticks: an order sits at the floor tick (spacing 1, 0.01% steps)
 of its exact currency1/currency0 limit. Levels are a fixed relative width at any price and
@@ -10702,7 +10811,7 @@ function floorTick(uint256 num, uint256 den) internal pure returns (int24);
 
 # TokenTransfers
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/libraries/TokenTransfers.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/libraries/TokenTransfers.sol)
 
 Require full ERC-20 delivery without charging extra to the sender; token-reported success is insufficient.
 
@@ -10871,7 +10980,7 @@ struct Balances {
 
 # AsyncSwapFlashFiller
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/periphery/AsyncSwapFlashFiller.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/periphery/AsyncSwapFlashFiller.sol)
 
 **Inherits:** [IAsyncSwapFlashFiller](/reference/src/interfaces/IAsyncSwapFlashFiller)
 
@@ -11084,7 +11193,7 @@ error NotOwner();
 
 # AsyncOrderLibrary
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/types/AsyncOrder.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/types/AsyncOrder.sol)
 
 **Title:** AsyncOrderLibrary
 
@@ -11126,7 +11235,7 @@ function orderId(AsyncOrder calldata order) internal view returns (bytes32);
 
 # AsyncOrder
 
-[Git Source](https://github.com/asyncswap/contracts/blob/8ce1f39762dd9f3a58b1a3aed9443cee3372f911/src/types/AsyncOrder.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/020927687e0efe90a57cccf9760d9de6421acd49/src/types/AsyncOrder.sol)
 
 Represents an async order for a swap in the Uniswap V4 pool.
 

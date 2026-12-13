@@ -5,16 +5,22 @@ An MEV-capturing DEX built as a Uniswap v4 hook: an on-chain order book and matc
 <!--
 Sitemap:
 - [Async Swap, an MEV-capturing on-chain order book DEX on Uniswap v4](/index): An MEV-capturing DEX built as a Uniswap v4 hook. An on-chain order book and matching engine for USDC limit orders, where priority bids auction ordering to the protocol and a dynamic fee returns backrun profit to LPs.
-- [Async Swap protocol](/protocol/overview): Entry point: contracts, custody, fees, authorization, module and library layout of the Async Swap hook, in diagrams.
+- [Trade](/trade): Place, reprice and cancel a limit order, collect tokens or claims, fees and priority bids, in plain words with the Router calls.
+- [Fill and keep](/fill): Fill orders with your own tokens or with a flash fill, Dutch auctions, matchBook, pool-liquidity fills and the MEV tax.
+- [Provide liquidity](/liquidity): Open an Async Swap pool, add liquidity, and what LPs earn from pool fills and backrun fees.
+- [Integrate](/integrate): Addresses, read calls, Router actions, signed actions, the events that rebuild the book, and common integration mistakes.
+- [How it works](/protocol/overview): How it works, for auditors: components, where funds live, placing an order and authorization, in diagrams.
+- [Built on Uniswap v4 accounting](/protocol/v4-accounting): How the hook uses Uniswap v4 custom and flash accounting, custody in ERC-6909 claims, hook permissions and the matching engine.
 - [Order lifecycle and priority bids](/protocol/order-lifecycle): How an order is placed, matched, filled, repriced and cancelled, how priority bids are paid, and how to cancel and withdraw claims in one Router.multicall.
-- [Flash fills and non-numeraire pools](/protocol/flash-fills): Flash fills with no inventory: fillOrderWithCallback, nested fillOrderInCallback, the per-fill MEV tax paid in flash-accounting style, and pools without the numeraire.
-- [Dutch auction orders](/protocol/dutch-auction): Dutch auction orders: a minimum output that falls to a floor over blocks, stepAuction, and how each fill path sees the price.
-- [Signed price changes](/protocol/repricing-signatures)
-- [Priority fee top-ups](/protocol/priority-fee-top-ups)
 - [Contract call sequences](/protocol/contract-call-sequences): Step-by-step contract calls for opening pools and placing, matching, filling, cancelling (alone or batched) and redeeming orders.
 - [Price keys and crossing](/protocol/price-key-crossing): How limit prices map to price keys and when two orders cross.
 - [Dynamic fee ordering](/protocol/dynamic-fee-ordering): How Async Swap captures backrun MEV with a dynamic fee on pool fills that move the price back, split between LPs and the protocol.
-- [Deployments](/deployments): Contract addresses and faucets for the three testnets (Unichain Sepolia, Robinhood Chain testnet, Elysium testnet); no mainnet yet. Also at /deployments.json.
+- [Flash fills and non-numeraire pools](/protocol/flash-fills): Flash fills with no inventory: fillOrderWithCallback, nested fillOrderInCallback, the per-fill MEV tax paid in flash-accounting style, and pools without the numeraire.
+- [Dutch auction orders](/protocol/dutch-auction): Dutch auction orders: a premium above the floor that flash fillers pay, falling to zero over blocks with no keeper, and how each fill path sees it.
+- [Priority fee top-ups](/protocol/priority-fee-top-ups)
+- [Signed price changes](/protocol/repricing-signatures)
+- [Build and deploy](/protocol/build-and-deploy): Linked libraries, the deploy script, verification, module layout and deployment shape.
+- [Deployments](/deployments): Contract addresses and faucets for the testnets (Unichain Sepolia, Robinhood Chain testnet); no mainnet yet. Also at /deployments.json.
 - [Governance token (ASWAP)](/governance): The ASWAP governance token: one address on Base, Ethereum, Optimism and Unichain, fixed 1B supply, bridging routes, delegation and voting, permits and migration from the previous token.
 - [Audit scope: Async Swap (2026-11-05)](/audit/scope): Audit scope: frozen commit, files in scope, trust assumptions, known issues and the status of every previous finding.
 - [Whitehat Safe Harbor](/security/safe-harbor): SEAL Whitehat Safe Harbor: scope, bounty terms, on-chain registration and how whitehats rescue funds during an active exploit.
@@ -104,29 +110,274 @@ finding of the previous reviews is fixed or acknowledged; see the
 [audit scope](/audit/scope). These docs rebuild from that repository on every change to its
 sources, guides or audit notes.
 
-# Async Swap protocol
+# Trade
 
-Async Swap is a Uniswap v4 hook that turns exact-input swaps into resting limit orders. The hook uses v4
-custom accounting (`beforeSwapReturnDelta`) to take the whole swap input as an order, and v4 flash accounting
-(one `PoolManager.unlock` per action, every delta zero at the end) to settle matches, fills and fees. Orders
-are good till cancelled (GTC): there is no expiry, so an order rests until it fills or the maker cancels it.
+Place a limit order, change its price, cancel it, and collect what you are owed. Most people do all of this in the app at [app.asyncswap.org](https://app.asyncswap.org); this page explains what happens and which contract calls the app makes.
 
-This page is the entry point. It shows the contracts, where funds sit, how an order is placed, and who may do
-what. Every box names a contract, library or function in `src/`, so the diagrams can be checked against the code.
+## The idea in one paragraph
 
-## Guides
+An order says: *"I sell this much of token A, and I want at least this much of token B."* Those two numbers are your limit price. The hook holds what you sell, and the order waits on the book until someone gives you at least your price. You never get less than your minimum (minus a 0.02% fee), and you can cancel any time for a full refund of what has not filled.
 
-| Guide | Covers |
-|---|---|
-| [Order lifecycle and priority bids](/protocol/order-lifecycle) | Create, match, reprice, top up, cancel; bid settlement |
-| [Flash fills and non-numeraire pools](/protocol/flash-fills) | `fillOrderWithCallback`, nested `fillOrderInCallback`, the per-fill MEV tax, pools without USDC |
-| [Dutch auction orders](/protocol/dutch-auction) | `startAuction`, steps, fills |
-| [Contract call sequences](/protocol/contract-call-sequences) | Step-by-step calls for placement, fills, cancels, setup and withdrawals |
-| [Priority fee top-ups](/protocol/priority-fee-top-ups) | `topUpPriorityFee` and agent batching |
-| [Signed price changes](/protocol/repricing-signatures) | `UpdatePrice` and `CancelOrder` typed data |
-| [Price keys and crossing](/protocol/price-key-crossing) | How limit prices become v4 tick keys and when two orders cross |
-| [Dynamic fee ordering](/protocol/dynamic-fee-ordering) | How pool-fill backruns pay LPs and the protocol |
-| [Deployments](/deployments) | Addresses per chain |
+## Place an order
+
+1. **Allow the Router once per pool.** The Router places and fills orders for you, so the hook needs your permission first: call `AsyncSwap.setExecutor(poolId, router, true)`. A relayer can submit this for you from a signature instead (see [Integrate](/integrate#signed-actions)).
+2. **Approve the token you sell** to the Router, for the amount you sell (plus your priority bid, if you add one, in the stablecoin).
+3. **Call `Router.swap(order, userData)`.** In `order` set the pool, yourself as `owner`, the direction, `amountIn` (what you sell) and `amountOutMin` (the least you accept). `userData` repeats your address, the Router as executor, `amountOutMin` and `priorityFee`.
+
+Your order is matched immediately against the best opposite orders. Whatever is left rests on the book. The hook gives the order a `salt` and emits it in `AsyncOrderCreated`: keep it, you need it to reprice or cancel.
+
+Selling native ETH? Send it as `msg.value` instead of approving.
+
+<details>
+  <summary>Details</summary>
+
+  * `order.amountIn` and `amountOutMin` are raw token units. Their ratio is your exact limit; on the book the order sits on the 0.01%-wide price level just below it.
+  * `msg.value` must also cover the MEV tax (see [Fees](#fees)). Anything extra comes back to you as ETH claims.
+  * The order id is `keccak256(chainId, poolId, owner, zeroForOne, salt)`.
+</details>
+
+## Change your price
+
+Call `AsyncSwap.updatePrice(order, newAmountOutMin)` from your own wallet. It needs no Router and no approval. The order moves to its new price level and joins the back of the queue there.
+
+A relayer can also submit a signed price change for you (`updatePriceWithSig`).
+
+## Cancel
+
+Call `Router.cancelOrder(order)`. Everything that has not filled comes back to you, with no fee. Use `Router.cancelAndWithdraw(order)` to also turn native ETH refunds straight into ETH in one step.
+
+Cancelling always works, even if you later revoke other executors.
+
+## Collect what you are owed
+
+Depending on how your order filled, you receive the other token either as **tokens in your wallet** or as **claims** in the Uniswap PoolManager:
+
+| How it filled | You receive |
+| --- | --- |
+| A filler paid your price | Tokens (native ETH as claims) |
+| The pool filled all of it | Tokens (native ETH as claims) |
+| Matched with another order, or partly filled by the pool | Claims |
+| Cancelled | Tokens (native ETH as claims) |
+
+Claims are a receipt for tokens held by the PoolManager. Turn them into tokens with `Router.withdrawClaims(currencies, amounts)` after approving the Router for those claims on the PoolManager, or batch it with a cancel in `Router.multicall`.
+
+## Fees
+
+| What | Who pays | How much |
+| --- | --- | --- |
+| Book match or filler fill | Each side, out of what it receives | 0.02% |
+| Fill from pool liquidity | The order | 0.02% to LPs + 0.01% to the protocol |
+| Backrun of a pool fill | The pool fill that moves the price back | About half the gap it closes ([details](/protocol/dynamic-fee-ordering)) |
+| MEV tax | Whoever places or fills, in ETH | Your transaction's priority fee per gas × a fixed gas amount. Zero if you send no priority fee. |
+| Cancel, reprice | — | Free (gas only) |
+
+## Optional: pay for priority
+
+Orders at the same price queue by arrival. You can jump ahead of orders at your exact price by adding a **priority bid** in the stablecoin when you place the order, or later with `Router.topUpPriorityFee(order, addedFee)`.
+
+* A nonzero bid must be at least 0.1% of the order's dollar value, and never more than $0.10 is required.
+* Bids are not refunded. They are spent as the order fills; what is left goes to the protocol when the order closes.
+* A bid only orders equal prices. It never beats a better price and does not guarantee a fill.
+
+More: [Order lifecycle and priority bids](/protocol/order-lifecycle).
+
+## Limits to know
+
+* **Smallest order:** each order must trade at least 0.0001 of a whole token on its token side (on the current deployments there is no dollar minimum).
+* **Leftovers below that size** after a partial fill are closed and refunded to you as claims.
+* **No expiry.** An order rests until it fills or you cancel it.
+* **Pool rules are fixed** when the hook is deployed; no one can change them under your live order.
+
+# Fill and keep
+
+Every order on the book is public, and anyone can fill it. This page is for fillers, market makers, arbitrage bots and keepers.
+
+## Ways to earn from the book
+
+| Job | Call | What you get |
+| --- | --- | --- |
+| Fill an order with your own tokens | `Router.fillOrder` | The order's input, at the maker's price |
+| Fill an order with no inventory | `Router.fillOrderWithCallback` | Same, funded inside the transaction |
+| Fill an order from the pool's liquidity | `Router.fillFromPoolLiquidity` | Nothing directly: the maker gets the pool's price |
+| Continue matching a crossed book | `Router.matchBook` | Nothing directly: keeps the market working |
+
+Anyone can call all of them. None needs permission from the maker.
+
+## Fill with your own tokens
+
+You pay the maker exactly their minimum and receive everything they put in.
+
+1. Read the order's live terms with `AsyncSwap.asyncOrderInfo(poolId, orderId)`: input left and minimum output.
+2. Approve the Router for that minimum, in the token the maker wants.
+3. Call `Router.fillOrder(order, maxPrice, "")`.
+
+You receive the maker's input less 0.02%; the maker receives their minimum less 0.02%. Fills are all or nothing on what is left of the order.
+
+Two guards protect you:
+
+* `maxPrice` caps what you pay, in case the maker raises their price just before your transaction.
+* `order.amountIn` is the least input you accept, in case the order was partly matched just before your transaction.
+
+Paying in native ETH? Send the minimum (plus the MEV tax) as `msg.value`; any extra comes back as ETH claims.
+
+## Fill with no inventory (flash fill)
+
+A flash fill hands you the maker's input first, lets you do anything with it, and only then asks for the maker's price. For example: receive 10 tokens, sell them on any Uniswap v4 pool for more than the maker wants, pay the maker, keep the difference.
+
+1. Write a contract that inherits [`AsyncSwapFlashFiller`](https://github.com/asyncswap/contracts/blob/main/src/periphery/AsyncSwapFlashFiller.sol) and implement `_route`: turn the input claims into at least the owed output claims.
+2. Call `fill(order, maxPrice, data)` on it. It calls `Router.fillOrderWithCallback` for you, approves the Router for what the maker is owed, and pays the MEV tax from its ETH balance.
+
+Inside `_route` you can also fill more orders (`fillOrderInCallback`) and match the book (`matchBookInCallback`), all in one transaction. Nothing has to be funded up front, but everything must balance when it ends.
+
+Full walkthrough: [Flash fills](/protocol/flash-fills).
+
+## Dutch auctions
+
+A maker can start an auction on a resting order: for a set number of blocks, a flash filler pays a premium above the order's minimum, falling to zero. While the premium is live, a plain `fillOrder` is refused. Read the current premium with `AsyncSwap.auctionPremium(order)`. Book matches and pool fills during an auction pay only the minimum. More: [Dutch auctions](/protocol/dutch-auction).
+
+## Keep the book moving
+
+* **`Router.matchBook(key, maxMatches)`** matches up to 8 crossing pairs per call. New orders match automatically, but a large arrival can leave crossing orders behind after its 8 matches.
+* **`Router.fillFromPoolLiquidity(order)`** tries to fill a resting order from the pool when the pool's price now beats the order's limit. If the pool cannot fill it at the maker's minimum, nothing changes and the call does not revert.
+
+## The MEV tax
+
+Placing and filling orders (`swap`, `swapWithSig`, `fillOrder`, `fillFromPoolLiquidity`, each flash fill) pays an MEV tax in ETH to the protocol: your transaction's priority fee per gas × a fixed gas amount per chain. Send no priority fee and you pay nothing. Racing other bots by bidding priority mostly pays the protocol, not the sequencer.
+
+* Read it for your transaction with `Router.mevTax()`, or `mevTaxFor(fills)` for a flash fill.
+* Overpaying is safe: the surplus comes back as ETH claims.
+
+## Finding orders
+
+* Best price on each side: `AsyncSwap.bestOrder(poolId, isBuy)`.
+* One price level: `orderBookLevel(poolId, isBuy, priceKey)`; one order: `orderBookOrder(poolId, orderId)`.
+* Or follow events from the hook's start block (see [Integrate](/integrate#events)).
+
+# Provide liquidity
+
+Async Swap pools are ordinary Uniswap v4 pools with the hook attached. The book and the pool work together: orders trade with each other first, and the pool fills an order when its price beats the book.
+
+## Open a pool
+
+Anyone can open a pool. Initialize it on the Uniswap v4 PoolManager with:
+
+* the Async Swap hook as `hooks`,
+* the dynamic-fee flag as `fee` (the hook sets the fee per fill),
+* the chain's dollar stablecoin as one of the two tokens (USDC, or Paxos USDG on Robinhood Chain).
+
+That's all: the order book for the pool exists from the first block, and no one has to seed liquidity before orders can trade.
+
+<details>
+  <summary>Pools without the stablecoin</summary>
+
+  A pool of two other tokens (for example ETH/TOKEN) can be opened once both tokens already have a stablecoin pool on the hook with the same tick spacing. On such a pool `currency1` is the quote side and priority bids are not allowed. More: [Flash fills and non-numeraire pools](/protocol/flash-fills).
+</details>
+
+## Add liquidity
+
+Add positions the usual way, through Uniswap's PositionManager or any v4 liquidity tool. The hook allows every position; it does not take a cut of your liquidity.
+
+## What LPs earn
+
+| Source | When | LPs get |
+| --- | --- | --- |
+| Pool fills | An order fills from the pool because the pool's price beats the book | 0.02% LP fee on the fill |
+| Backrun fees | A pool fill moves the price back within 2 blocks of an earlier one | Half of a fee worth about half the price gap it closes, donated to in-range LPs |
+
+The backrun fee is the part that differs from a plain pool. Normally whoever trades the price back after a large swap keeps that profit, and LPs absorb the loss. Here the trade back pays a dynamic fee, and half of it goes to the LPs in range. More: [Dynamic fee ordering](/protocol/dynamic-fee-ordering).
+
+## What LPs should know
+
+* **Orders do not trade on the curve when they are placed.** A new order takes the swap off the curve and goes to the book. The pool only trades when it fills an order at or better than the maker's limit.
+* **The book goes first unless the pool is better.** The pool fills a new order ahead of the book only while its price beats the best resting order, and then never past that order's price.
+* **The pool fill fee is fixed at 0.02%** while the hook fills an order, and the pool's previous fee is restored right after.
+* **Book matches and filler fills don't touch the pool.** They do not move the pool price and pay LPs nothing.
+
+# Integrate
+
+Add on-chain limit orders to a wallet, app, bot or AI agent. Everything goes through two contracts: the **Router** for actions and the **hook** (`AsyncSwap`) for reads.
+
+## 1. Get the addresses
+
+Every chain's hook, Router, PoolManager, stablecoin and hook start block are in one file: [`/deployments.json`](https://docs.asyncswap.org/deployments.json). Human-readable: [Deployments](/deployments). The per-chain registries in [`deployments/`](https://github.com/asyncswap/contracts/blob/main/deployments) are the source of truth.
+
+## 2. Read the book
+
+All reads are `view` calls on the hook:
+
+| Question | Call |
+| --- | --- |
+| Best order on one side | `bestOrder(poolId, isBuy)` → found, priceKey, orderId, maker |
+| Orders at one price level | `orderBookLevel(poolId, isBuy, priceKey)` → head, tail, count |
+| One order's terms | `orderBookOrder(poolId, orderId)` or `asyncOrderInfo(poolId, orderId)` |
+| Smallest order a pool accepts | `minAssetAmount(poolId)`, `minOrder()` |
+| Can the Router act for a maker? | `isExecutor(poolId, maker, router)` |
+
+`isBuy` is true for orders that pay the stablecoin to buy the token. `priceKey` is a sortable level key, not a human price.
+
+## 3. Act
+
+| Action | Call | Notes |
+| --- | --- | --- |
+| Allow the Router (once per maker per pool) | `AsyncSwap.setExecutor(poolId, router, true)` | Or signed, below |
+| Place an order | `Router.swap(order, userData)` | Caller must be the maker |
+| Place an order for a maker, gasless | `Router.swapWithSig(order, permit, grant)` | Permit2 signature; not for native input |
+| Reprice | `AsyncSwap.updatePrice(order, newMin)` / `updatePriceWithSig` | Maker or signed |
+| Add to a priority bid | `Router.topUpPriorityFee(order, addedFee)` | Maker only |
+| Cancel | `Router.cancelOrder` / `cancelAndWithdraw` / `cancelWithSig` | Full refund, no fee |
+| Fill | `Router.fillOrder` / `fillOrderWithCallback` | See [Fill and keep](/fill) |
+| Withdraw claims to the wallet | `Router.withdrawClaims(currencies, amounts)` | Approve the Router for the claims first |
+| Several of the above at once | `Router.multicall(calls)` | Atomic; not payable |
+
+Step-by-step call sequences with diagrams: [Contract call sequences](/protocol/contract-call-sequences).
+
+## Signed actions
+
+Makers can sign instead of sending transactions, so a relayer pays gas and the wallet shows a readable message.
+
+| Message | Verified by | EIP-712 domain |
+| --- | --- | --- |
+| Order (Permit2 witness for `swapWithSig`) | Permit2 | Permit2 |
+| `SetExecutor`, `UpdatePrice` | Hook | `AsyncSwap`, version `1` |
+| `CancelOrder` | Router | `AsyncSwap Router`, version `1` |
+
+All three hook and Router messages share one nonce space per maker. A maker revokes an unsent signature with `AsyncSwap.invalidateNonce(nonce)`. Type strings and replay rules: [Signed price changes](/protocol/repricing-signatures) and [`OrderSignatures.sol`](https://github.com/asyncswap/contracts/blob/main/src/libraries/OrderSignatures.sol).
+
+`swapWithSig` takes an optional signed `SetExecutor` grant, so a maker's first gasless order on a pool needs no separate transaction.
+
+## Events
+
+Index the hook from its start block. The events that rebuild the book:
+
+| Event | Meaning |
+| --- | --- |
+| `AsyncOrderCreated(poolId, orderId, owner, zeroForOne, amountIn, amountOutMin, salt)` | New order; keep the `salt` |
+| `AsyncOrdersMatched(poolId, sellOrderId, buyOrderId, assetAmount, numeraireAmount)` | Two orders traded |
+| `AsyncOrderFilled(poolId, orderId, filler, amountIn, amountOutMin)` | A filler took an order |
+| `AsyncOrderLiquidityFilled(poolId, orderId, maker, amountIn, amountOut)` | The pool filled an order |
+| `AsyncOrderPriceUpdated(poolId, orderId, oldMin, newMin)` | Repriced |
+| `AsyncOrderPriorityFeeUpdated(poolId, orderId, addedFee, newFee)` | Bid topped up |
+| `AsyncOrderCancelled(poolId, orderId, owner, amountIn)` | Cancelled and refunded |
+
+Fee events (`OrderFeeAccrued`, `PriorityFeeForfeited`, `DynamicFeeCharged`, and the Router's `MevTaxPaid`) show where every fee went. The hook's storage is the source of truth; events let you rebuild it.
+
+## For AI agents
+
+The docs site publishes [`llms.txt`](https://docs.asyncswap.org/llms.txt), and the public API is at [api.asyncswap.org](https://api.asyncswap.org). An agent can do everything above with the same calls: a common pattern is `topUpPriorityFee` plus `matchBook` in one `multicall` ([example](/protocol/priority-fee-top-ups)).
+
+## Things that trip people up
+
+* **Forgetting `setExecutor`.** The first order on each pool reverts `NotAuthorizedExecutor` until the maker allows the Router.
+* **`userData` must agree with `order`:** same owner, the Router as executor, same `amountOutMin` and `priorityFee`.
+* **Losing the salt.** Reprices, cancels and fills need it; it is only in the `AsyncOrderCreated` event.
+* **`msg.value` and the MEV tax.** Taxed calls need the tax on top of any native deposit. Inside `multicall`, which is not payable, send the transaction with no priority fee.
+* **Proceeds as claims.** Matched orders pay out as PoolManager claims; show them to the user and offer `withdrawClaims`.
+
+# How it works
+
+How the protocol is put together, for auditors and protocol engineers. If you want to use it, start with [Trade](/trade), [Fill and keep](/fill), [Provide liquidity](/liquidity) or [Integrate](/integrate).
+
+Async Swap is a Uniswap v4 hook that turns exact-input swaps into resting limit orders: custom accounting (`beforeSwapReturnDelta`) takes the whole input as an order, and flash accounting (one `PoolManager.unlock` per action, every delta zero at the end) settles matches, fills and fees. Every box below names a contract, library or function in `src/`, so the diagrams can be checked against the code. Deeper pages: [order lifecycle](/protocol/order-lifecycle), [call sequences](/protocol/contract-call-sequences), [price keys](/protocol/price-key-crossing), [dynamic fees](/protocol/dynamic-fee-ordering), [flash fills](/protocol/flash-fills), [Dutch auctions](/protocol/dutch-auction), [v4 accounting](/protocol/v4-accounting).
 
 ## 1. Components
 
@@ -152,7 +403,7 @@ flowchart LR
     subgraph Core
         PM["Uniswap v4 PoolManager<br/>unlock · swap · ERC-6909 claims"]
         Hook["AsyncSwap hook<br/>beforeInitialize · beforeSwap · beforeAddLiquidity<br/>matchNewOrder · executeOrder · flashFill<br/>updatePrice(WithSig) · startAuction · auctionPremium<br/>cancelOrder · matchBook · tryFillOrderFromPoolLiquidity"]
-        Libs["Linked libraries<br/>(see section 5)"]
+        Libs["Linked libraries<br/>(see Build and deploy)"]
         Vault["FeeVault<br/>collect(currency, recipient)"]
     end
 
@@ -230,17 +481,7 @@ flowchart TB
 `calculatePoolFee` and `calculateHookFee` are zero. A maker's guarantee is its minimum output minus 0.02%.
 Refunds and cancels are not charged. See [dynamic fee ordering](/protocol/dynamic-fee-ordering) for the pool-fill fee.
 
-**MEV tax.** The Router charges `mevTax()` on `swap`, `swapWithSig`, `fillOrder` and `fillFromPoolLiquidity`,
-and on every flash fill (the outer fill and each nested `fillOrderInCallback`). On a chain that orders
-transactions by priority fee, searchers racing for one position bid that fee up, and the tax turns most of the
-bid into protocol revenue. A transaction with no priority fee pays nothing. Plain actions pay it in `msg.value`,
-which must cover the deposit plus the tax; any surplus comes back to the caller as native claims (ID 0). A legacy or
-fee-capped transaction's priority fee depends on the inclusion block's basefee, so its sender cannot know the tax
-exactly and should round up (2026-12-05 pre-audit, L-02). Flash fills pay it in flash-accounting style, see
-[paying the MEV tax](/protocol/flash-fills#paying-the-mev-tax).
-Cancels, claims, top-ups and `matchBook` are not taxed. A searcher can still race untaxed by
-repricing its own order and settling it with `matchBook`; no user loses funds that way, the protocol only
-collects less (acknowledged in the 2026-11-01 Pashov review, findings 4, 5, 6 and 9).
+**MEV tax.** Charged on `swap`, `swapWithSig`, `fillOrder`, `fillFromPoolLiquidity` and every flash fill (outer and nested); not on cancels, claims, top-ups or `matchBook`. Plain actions pay it in `msg.value` (surplus back as native claims, ID 0); flash fills pay it as a PoolManager debt ([details](/protocol/flash-fills#paying-the-mev-tax)). Legacy or fee-capped transactions should round up, since the tax depends on the inclusion block's basefee (2026-12-05 pre-audit, L-02). A searcher can race untaxed by repricing its own order and settling with `matchBook`; no user loses funds, the protocol only collects less (2026-11-01 Pashov review, findings 4, 5, 6 and 9).
 
 **Invariant.** The hook's claim balance per currency equals the remaining input of open orders plus escrowed
 bids, fuzzed by the matching invariant suites. The hook's own token balance is zero between transactions, so
@@ -327,77 +568,44 @@ actions are sent on their own. The Router can never be revoked as an executor (`
 a maker's orders are never trapped. Signed maker actions use unordered nonces in `AsyncSwap.nonceUsed`;
 `invalidateNonce` revokes any of them.
 
-## 5. Modules and libraries
+How the code is split into linked libraries and how it is deployed: [Build and deploy](/protocol/build-and-deploy#modules-and-libraries).
 
-Measured with solc, the hook and Router sit near the EIP-170 limit, so most logic runs in linked libraries and one
-Router module. Public library functions run by DELEGATECALL in the hook's context, so escrow, books and transient
-records stay in the hook.
+# Built on Uniswap v4 accounting
 
-```mermaid
-flowchart TB
-    subgraph RouterSide["Router side"]
-        Router["Router"]
-        RFF["RouterFlashFills<br/>created in the Router's constructor"]
-        Router -.->|"fallback() and FlashFill unlock:<br/>DELEGATECALL, runs as the Router"| RFF
-    end
+How the hook uses v4 custom accounting and flash accounting, where funds are held, the hook's permissions, and how the matching engine orders the book. For the trader's view, start with [Trade](/trade).
 
-    subgraph HookSide["AsyncSwap hook + linked libraries"]
-        Hook["AsyncSwap"]
-        IM["IncomingMatching<br/>stage · matchNewOrder · venue choice"]
-        AM["AsyncMatching<br/>matchBook · fill · cancel · updatePrice<br/>fillFromPoolLiquidity"]
-        MA["MultiAsset<br/>initialize (pool setup) · run (flashFill ops)"]
-        DA["DutchAuction<br/>start · step"]
-        PFU["PriorityFeeUpdates<br/>topUp"]
-        DFO["DynamicFeeOrdering<br/>charge"]
-        TP["TickPrice<br/>limit price to tick key"]
-        TB["TickBitmap"]
-        EP["EligiblePrice"]
-        AF["AsyncFiller (internal)<br/>State, Book, fees, bids"]
+Async Swap uses v4's two accounting primitives together: custom accounting decides how an order executes, and flash accounting makes every step of its life settle as net deltas inside one PoolManager unlock.
 
-        Hook -.->|linked| IM
-        Hook -.->|linked| AM
-        Hook -.->|linked| MA
-        Hook -.->|linked| DA
-        Hook -.->|linked| PFU
-        IM -.->|linked| AM
-        AM -.->|linked| DFO
-        AM -.->|linked| TP
-        AM -.->|linked| TB
-        AM -.->|linked| EP
-        MA -.->|linked| EP
-        PFU -.->|linked| EP
-        DA -.->|linked| TP
-        DA -.->|linked| EP
-        AM --> AF
-        MA --> AF
-        DA --> AF
-    end
+## Custom accounting
 
-    Router -->|calls| Hook
-    RFF -->|"flashFill(op), auctionPremium,<br/>asyncOrderInfo, matchBook"| Hook
-```
+The hook enables `beforeSwapReturnDelta`. In `beforeSwap` it takes the full exact input as ERC-6909 claims and returns `toBeforeSwapDelta(-amountSpecified, 0)`, so the PoolManager treats the whole swap as consumed by the hook. The pool's curve is never touched by order creation. The hook, not the AMM, decides execution: the order rests on the book, matches opposite orders, fills from pool liquidity through a guarded self-call, or is taken by a filler. `afterSwapReturnDelta` is not used.
 
-`RouterFlashFills` called directly reaches the hook as itself, not as the Router, and `flashFill` refuses it
-(`NotTrustedRouter`). Its code counts toward the Router's initcode, not its runtime.
+## Flash accounting
 
-## 6. Deployment shape
+Every Router action runs inside a single `PoolManager.unlock`: `swap`, `swapWithSig`, `fillOrder`, `matchBook`, `fillFromPoolLiquidity`, `cancelOrder`, `cancelWithSig`, `cancelAndWithdraw`, `withdrawClaims` and `topUpPriorityFee`. Within the unlock, balances are running deltas. Escrow, matching of up to eight pairs, protocol fees, LP donations and maker payouts move through `take`, `settle`, `mint`, `burn` and `donate`, and only net amounts settle when the unlock closes. If any operation leaves a nonzero delta, the whole transaction reverts.
 
-```mermaid
-flowchart LR
-    D["CREATE2 deployer"] -->|fixed salts, same address on every chain| Libs["TickPrice · DynamicFeeOrdering · TickBitmap<br/>EligiblePrice · PriorityFeeUpdates · MultiAsset<br/>DutchAuction · AsyncMatching · IncomingMatching"]
-    Libs -.->|linked into bytecode| Hook["AsyncSwap hook<br/>mined salt for the hook flags"]
-    D --> Hook
-    Hook -->|constructor| Vault["FeeVault"]
-    Owner["Deployer"] -->|CREATE| Router["Router(PoolManager, hook, Permit2, MEV_TAX_GAS)"]
-    Router -->|constructor: new| RFF["RouterFlashFills"]
-    Owner -->|CREATE| Claims["NativeClaims · TokenClaims"]
-    Anyone["Anyone"] -->|PoolManager.initialize| Pool["Pool: dynamic fee, hook address"]
-```
+## Custody and claims
 
-`script/deploy.sh <chain-key> [dry-run|broadcast|verify]` runs this sequence from `script/config/chains.json`.
-`MEV_TAX_GAS` comes from the chain's `deployment.mevTaxGas`: 20,000,000 on Unichain, whose blocks are ordered by
-priority fee, and 0 on chains ordered another way, where it would only tax ordinary tips. Measure contract
-sizes with `forge build && python3 script/check-contract-sizes.py`.
+Maker escrow stays in the PoolManager as ERC-6909 claims owned by the hook, and protocol fees are claims owned by the FeeVault. Book matches and partial pool fills pay makers in claims (`ClaimTransfers`); filler fills, full pool fills and cancels pay ERC-20 directly and native ETH as claims. Claims are redeemed through `NativeClaims`, `TokenClaims` or `Router.withdrawClaims`. There is no separate vault or custody contract.
+
+## Hook permissions
+
+| Permission | Use |
+| --- | --- |
+| `beforeInitialize` | Requires a USDC (numeraire) side and the dynamic-fee flag, and seeds the pool's book settings. |
+| `beforeAddLiquidity` | Allows LP positions, which supply the inventory for pool fills. |
+| `beforeSwap` | Validates the order and the Router's executor authorization, and records the order. |
+| `beforeSwapReturnDelta` | Custom accounting: hands the full input to the hook instead of the curve. |
+
+No after-hooks are used.
+
+## Matching engine
+
+Book matching prioritizes price, with higher escrowed USDC bids breaking same-price ties and earlier submissions breaking equal-bid ties. Price levels sit on Uniswap v4 ticks and are found through a three-level occupancy bitmap; within a level, a radix tree ranks orders by priority bid and arrival, with exact-limit summaries so the best crossing order is found in one walk. Matching processes up to eight pairs per call and combines claim transfers; `matchBook(key, maxMatches)` lets anyone continue it.
+
+## Application-specific sequencing
+
+Applications can schedule their own submissions, cancellations, and top-ups, but the shared book still ranks by price, USDC priority bid, then arrival time. `Router.multicall` can bundle actions; application-side scheduling does not guarantee execution.
 
 # Order lifecycle and priority bids
 
@@ -526,363 +734,6 @@ partially filled order keeps its prorated bid when repriced to unchanged or lowe
   exact claim allowance for id 0. ERC-20 cancels already return tokens.
 * `Router.withdrawClaims(currencies, amounts)` redeems up to 16 currencies of the caller's own claims.
 * `Router.multicall(calls)` batches any of these atomically, each as the caller.
-
-# Flash fills and non-numeraire pools
-
-A flash fill lets a filler fill an order with no inventory. The Router gives the filler the order's escrowed input
-first, as ERC-6909 claims, calls the filler back inside its own `PoolManager.unlock`, and only then collects the
-maker's output. Inside the callback the filler can swap on any Uniswap v4 pool, fill other Async Swap orders with
-`fillOrderInCallback`, and run `matchBookInCallback`, in a loop it controls. This is v4 flash accounting: nothing
-has to be funded up front, as long as every delta is zero when the unlock ends.
-
-## Interfaces
-
-* `IAsyncSwapCallback`, served by the Router: `fillOrderWithCallback` opens a fill; `fillOrderInCallback` and
-  `matchBookInCallback` work only while that callback runs, and only for its filler; `mevTaxFor` and
-  `mevTaxOwed` price the tax.
-* `IAsyncSwapFlashFiller`, implemented by the filler: `asyncSwapFlashFill(order, amountIn, amountOwed, data)`.
-* `AsyncSwapFlashFiller` (`src/periphery`): an abstract base that implements the callback. Inherit it and write
-  `_route`.
-
-The Router serves `IAsyncSwapCallback` from `RouterFlashFills`, a module it creates in its constructor and runs by
-DELEGATECALL from its `fallback`, so every call runs as the Router. The Router's `unlockCallback` forwards a
-`FlashFill` unlock to the same module. On the hook side, `AsyncSwap.flashFill(args)` is Router only and runs three
-ops in the linked `MultiAsset` library: 0 begin, 1 settle, 2 fill paid in claims.
-
-## Flow
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Owner as Filler owner
-    participant F as Filler (AsyncSwapFlashFiller)
-    participant R as Router + RouterFlashFills
-    participant PM as PoolManager
-    participant H as AsyncSwap hook
-    participant MA as MultiAsset
-    participant V4 as Any v4 pool
-
-    Owner->>F: fill(order, maxPrice, data)
-    F->>R: fillOrderWithCallback(order, maxPrice, data)
-    R->>PM: unlock(FlashFill)
-    PM->>R: unlockCallback, forwarded to RouterFlashFills
-    R->>H: asyncOrderInfo and auctionPremium
-    Note over R: live minimum + premium within maxPrice,<br/>live input at least order.amountIn
-    R->>PM: mint MEV tax to FeeVault (Router now owes ETH)
-    R->>H: flashFill(op 0 begin)
-    H->>MA: run: close the order, settle its bid,<br/>credit input less 0.02% to the filler as claims
-    R->>R: tstore filler slot
-    R->>F: asyncSwapFlashFill(order, amountIn, amountOwed + premium, data)
-    rect rgba(128, 128, 128, 0.12)
-        Note over F,V4: _route: any mix, any order
-        F->>PM: burn claims, swap, take, settle, mint
-        PM->>V4: swap
-        loop Nested fills
-            F->>R: fillOrderInCallback(other, maxPrice)
-            R->>H: asyncOrderInfo, auctionPremium, check maxPrice
-            R->>PM: mint MEV tax to FeeVault (Router owes more)
-            R->>PM: transferFrom(filler, hook, other's output claims)
-            R->>H: flashFill(op 2 fill)
-            H->>MA: pay its maker, credit its input less 0.02% to the filler as claims
-        end
-        opt Continue a crossed book
-            F->>R: matchBookInCallback(key, maxMatches)
-            R->>H: matchBook
-        end
-        F->>PM: approve(Router, output id, amountOwed)
-        F->>R: mevTaxOwed()
-        F->>PM: sync(ETH), settleFor(Router) with the tax owed
-    end
-    R->>R: clear filler slot
-    R->>PM: transferFrom(filler, hook, amountOwed output claims)
-    R->>H: flashFill(op 1 settle)
-    H->>MA: pay the maker its minimum less 0.02%
-    R->>PM: settle any prepaid msg.value, check the Router's ETH delta
-    Note over R,PM: delta < 0 reverts MevTaxUnpaid(owed),<br/>delta > 0 is taken back to the filler
-    R-->>PM: callback returns, unlock ends only if every delta is zero
-```
-
-Every payment inside a flash fill is a claim: the order's input is credited to the filler as claims, a nested
-fill pulls its output from the filler as claims (`transferFrom`, so the filler approves the Router per currency),
-and the final maker check pulls the owed output as claims. A route that only moves between Async Swap books never
-opens a PoolManager delta at all. Swaps on other v4 pools are bridged with `burn` (claims to credit) and `mint`
-(credit to claims). Native ETH is claim id 0.
-
-The maker of the outer order is paid as in a plain fill: ERC-20 output as tokens, native output as claims. Any
-surplus above `amountOwed` stays with the filler.
-
-## Paying the MEV tax
-
-Each flash fill owes the MEV tax once per fill: the outer fill and every `fillOrderInCallback`.
-`matchBookInCallback` pays none, as `matchBook` is open to anyone anyway. The tax is paid flash-accounting style:
-
-```mermaid
-flowchart LR
-    A["Each fill:<br/>Router mints the tax to FeeVault<br/>as native claims"] --> B["Router's ETH delta<br/>goes negative by the tax"]
-    B --> C{"Who pays?"}
-    C -- "msg.value on fillOrderWithCallback" --> D["Router settles the prepayment<br/>after the callback"]
-    C -- "In the callback" --> E["Filler: sync(ETH),<br/>settleFor{value: mevTaxOwed()}(Router)"]
-    D --> G{"Router's ETH delta"}
-    E --> G
-    G -- "below zero" --> X["revert MevTaxUnpaid(owed)"]
-    G -- "zero" --> OK["unlock closes"]
-    G -- "above zero" --> S["mint the surplus to the filler<br/>as native claims"]
-```
-
-* Off chain, `mevTaxFor(fills)` quotes the tax for `fills` fills. Call it with the gas price you will send
-  (`eth_call` with `gasPrice`, or `forge script --with-gas-price`).
-* Inside the callback, `mevTaxOwed()` returns exactly what the Router still owes: every fill charged so far
-  less what was paid.
-* With no priority fee the tax is zero.
-* Anything paid above the tax comes back to the filler as native claims (id 0), with
-  `MevTaxRefunded(filler, amount)` stating the amount.
-
-`AsyncSwapFlashFiller` pays `mevTaxOwed()` from its own ETH balance at the end of the callback.
-`ethNeeded(fills)` tells the owner how much ETH to send with `fill`, and `script/FlashFill.s.sol` sends exactly
-that. `withdraw` returns surplus ETH and claims to the owner.
-
-## Safety rules
-
-| Rule | Enforcement |
-|---|---|
-| The flash-filled order cannot be repriced, cancelled, topped up, matched or filled again during the callback. | Op 0 deletes it before the callback; later calls find `OrderNotFound`. |
-| No other Router entry point runs during the callback. | Each opens its own `unlock`, which v4 refuses (`AlreadyUnlocked`). A nested `fillOrderWithCallback` reverts `FlashFillActive`. |
-| Only the active filler may use the in-callback entry points. | `onlyFlashFiller` reads the transient filler slot, cleared before the output is collected. |
-| The maker check is on the final amount only. | The owed output is pulled once, after the callback. |
-| Resting orders filled inside a flash fill are never worse off. | `fillOrderInCallback` applies the same live minimum, `maxPrice`, `order.amountIn` bound and 0.02% fees as `fillOrder`. |
-| Dutch auction makers get their premium. | Both entry points read `auctionPremium` before the hook closes the order, bound floor + premium by `maxPrice`, and pay the premium to the maker in tokens. Plain fills revert `AuctionRunning` while it is live. |
-| Only the Router drives the hook side. | `flashFill` reverts `NotTrustedRouter` for any other caller and checks the maker's executor grant. Op 1 only settles the order op 0 opened in the same transaction (transient record in the hook). |
-
-## Non-numeraire pools
-
-A maker can place an order on a pool without the numeraire, for example ETH/TOKEN. Fillers fill it like any
-order, and a flash fill routes it through the two numeraire books with no inventory: sell into one book, buy from
-the other, and the USDC in the middle nets to zero inside the PoolManager.
-
-```mermaid
-flowchart LR
-    O["Order on ETH/TOKEN<br/>sells ETH for TOKEN"] -->|"op 0: ETH claims to filler"| F["Flash filler"]
-    F -->|"fillOrderInCallback:<br/>pay ETH, get USDC"| B1["ETH/USDC book"]
-    F -->|"fillOrderInCallback:<br/>pay USDC, get TOKEN"| B2["TOKEN/USDC book"]
-    F -->|"op 1: TOKEN claims to the maker"| O
-```
-
-| Rule | Detail |
-|---|---|
-| Who may open one | Anyone, once both tokens already have a numeraire pool on this hook with the same tick spacing. Otherwise `MultiAsset.initialize` reverts `NumeraireRequired`. The check reads only the hook's storage. |
-| Fee | Dynamic-fee flag, as for every pool. |
-| Quote side | `currency1`. Orders paying `currency1` are bids, orders paying `currency0` are asks. |
-| Minimum order | Each side's decimal floor, `10^(decimals - assetPrecision)` of that token, at least 1 unit. No dollar minimum. |
-| Priority bids | Not allowed, since bids are paid in the numeraire. A nonzero `priorityFee` or a top-up reverts `PriorityFeeNeedsNumeraire`. |
-
-The floors stop dust, not small orders: 0.0001 of a cheap token can be worth very little. Stablecoins other than
-the numeraire are ordinary tokens here.
-
-# Dutch auction orders
-
-A maker can open a resting order with a short Dutch auction. The order rests in the book at the maker's minimum
-output, the **floor**, the whole time. On top of it, flash fillers pay a **premium** that starts high and falls in a
-straight line to zero. Fillers fill as soon as the total works for them, so the maker gets the best price they
-compete for. When the auction ends the premium is zero and the order is a plain good-till-cancelled order at the
-floor. Nothing has to be stepped, and no keeper is needed. The logic lives in the linked `DutchAuction` library; the
-auction record is stored in the hook by order id.
-
-## Start an auction
-
-Place the order at the amount you want to receive. Then call the hook directly:
-
-```solidity
-hook.startAuction(order, startAmountOutMin, duration);
-```
-
-* Only the maker can start an auction.
-* The order's current minimum output is the floor. `startAmountOutMin` must be above it: it is what a flash filler
-  pays in the start block. The app starts 1% above the floor.
-* `duration` is in blocks, from 1 to `DutchAuction.MAX_DURATION` (50,000). The app defaults to 60 seconds.
-* The hook emits `AuctionStarted(orderId, start, floor, startBlock, duration)`.
-
-The premium at block `b` is:
-
-```
-(start - floor) - (start - floor) * (b - startBlock) / duration
-```
-
-It rounds in the maker's favour and is zero once the duration ends. Read it with `hook.auctionPremium(order)`.
-
-```mermaid
-flowchart TD
-    P["auctionPremium(order)"] --> A{"Auction recorded?"}
-    A -- "No" --> Z["0"]
-    A -- "Yes" --> D{"Within the duration?"}
-    D -- "No" --> Z
-    D -- "Yes" --> O{"Order open, reprice count and<br/>minimum unchanged since the start?"}
-    O -- "No: closed, repriced or partly matched" --> Z
-    O -- "Yes" --> S["start - floor, falling to 0"]
-```
-
-## Fills
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Filler
-    participant R as Router
-    participant H as AsyncSwap hook
-    participant M as Maker
-
-    alt Flash fill (fillOrderWithCallback, fillOrderInCallback)
-        Filler->>R: fill with maxPrice
-        R->>H: asyncOrderInfo and auctionPremium
-        Note over R: floor + premium within maxPrice
-        R->>Filler: asyncSwapFlashFill(..., amountOwed = floor + premium)
-        R->>H: floor, as today: the hook pays the maker less 0.02%
-        R->>M: premium in tokens (claims burnt, then taken)
-    else Plain fill (Router.fillOrder)
-        Filler->>R: fillOrder(order, maxPrice)
-        R->>H: executeOrder
-        H-->>Filler: reverts AuctionRunning(premium) until the auction ends
-    else Book match or pool fill
-        Filler->>R: matchBook or fillFromPoolLiquidity
-        Note over R,H: pays the floor, the maker's own limit
-    end
-```
-
-* **Flash fills pay floor plus premium.** The Router reads the premium before the hook closes the order. The filler's
-  callback is asked for `amountOwed` = floor + premium and approves the Router for that total. The floor goes to the
-  hook as for any flash fill; the premium goes straight to the maker in tokens, with no trade fee on it. `maxPrice`
-  bounds the total. The Router emits `AuctionPremiumPaid(maker, filler, amount)`.
-* **Plain fills wait.** `executeOrder` reverts `AuctionRunning(premium)` while a premium is live, so a filler cannot
-  skip it by using `fillOrder`.
-* **Book matches and pool fills pay the floor.** A crossing order placed in the book during the auction matches at
-  the maker's floor. The maker still gets at least what they asked for; the premium is a bonus fillers compete for,
-  not a guarantee.
-
-## Stop or change an auction
-
-* Cancel the order as usual.
-* Or reprice it with `updatePrice` or a signed reprice. A maker reprice ends the premium, and the order rests at the
-  new price.
-* A partial book match also ends the premium, since the minimum it was measured against changed.
-* Calling `startAuction` again replaces the running auction, measured from the order's current minimum.
-
-# Signed price changes
-
-```
-UpdatePrice(address maker,address tokenIn,address tokenOut,uint256 amountIn,uint256 newAmountOutMin,bytes32 orderId,uint64 createdSequence,uint32 reprices,uint256 nonce,uint256 deadline)
-CancelOrder(address maker,address tokenIn,address tokenOut,bytes32 orderId,uint64 createdSequence,uint256 nonce,uint256 deadline)
-```
-
-A signed price change identifies one order with `orderId` and `uint64 createdSequence`
-(`orderCreatedSequence(poolId, orderId)`), and one price version of it with `uint32 reprices`
-(`orderReprices(poolId, orderId)`), the number of times it has been repriced. `amountIn` is the order's
-input when signed; the relayer passes it to `updatePriceWithSig(order, amountIn, newAmountOutMin, nonce,
-deadline, signature)`.
-
-Every reprice, direct or signed, increments `reprices`, so a reprice signature the maker never relayed
-cannot undo a later reprice. Matches do not move it: if partial matches shrink the order before the reprice
-lands, the signed `amountIn` and `newAmountOutMin` are applied as a price to the remainder, with the minimum
-rounded up, instead of the signature failing (L-01 in
-[the 2026-11-01 review](https://github.com/asyncswap/contracts/blob/2739d6c/audit/lsp_security_review_2026-11-01.md)). A live input larger than the signed
-one is rejected. Cancelling and recreating an identical order gives it a new `createdSequence`, so an unused
-signature for the cancelled order cannot change the replacement.
-
-Signed cancels bind `createdSequence` but not the order's size: a cancel covers whatever remains.
-
-Earlier versions bound the order's queue `sequence` (which a partial match can also move) and, before that,
-`createdSequence` alone; signatures of either kind must be signed again. The original incarnation fix is
-described below.
-
-Regression tests reproduce the vulnerability before the fix in Solidity, native Huff, and Python.
-After the fix, they check that the old signature is rejected, the replacement minimum and unused nonce
-are preserved, and a fresh signature successfully reprices the replacement using that nonce.
-
-Validation: 860 Solidity tests, 238 current Huff tests, and 43 Python model tests passed. Both Foundry
-suites skipped one RPC-dependent fork test. Shared stateful/matching/hash vectors passed on both
-implementations. Historical Huff storage-specific fixtures remain excluded from its current suite.
-The regenerated Lean models build; the added refinement lemmas check the encoder and distinct
-creation-sequence preimages, without claiming unconditional hash or signature security.
-
-[Logs and source fingerprints](https://github.com/asyncswap/contracts/blob/2739d6c/audit/validation/reprice-incarnation-2026-10-24/results.json).
-
-# Priority fee top-ups
-
-Implemented in source; requires a new hook and Router deployment. The existing immutable deployments
-and the frozen audit scope do not include this endpoint.
-
-## API
-
-```solidity
-router.topUpPriorityFee(order, addedFee);
-```
-
-The caller must be `order.owner`, with sufficient USDC balance and ERC-20 allowance to the Router.
-A registered filling executor cannot top up another maker's order. Agents can submit from the maker's
-wallet or through that wallet's own authorized execution mechanism. There is no new relayed signature
-or Permit2 top-up endpoint in this version.
-
-`addedFee` is a positive delta in the numeraire's base units. With six-decimal USDC, `25_000` adds
-$0.025. The function identifies the order by chain, pool, owner, direction and salt; the amount,
-minimum output and fee supplied in the order struct may be stale. It adds to the bid currently stored
-on the order. For example, a $0.10 bid reduced to $0.075 by a partial fill becomes $0.10 after adding
-$0.025.
-
-The resulting bid must be at least `min(remaining USDC notional / 1000, pool priorityFeeCap)`, rounded
-down. The default cap is $0.10 and limits the required minimum, not the user's maximum bid. A partially
-consumed bid may sit below this minimum until amended, but a top-up must bring it back to the current
-minimum. The resulting bid cannot exceed `uint64.max` base units. Missing and closed orders revert.
-
-## Priority and settlement
-
-* The limit price and remaining input budget do not change.
-* Exact price remains the first ranking rule. A higher bid breaks equal-price ties.
-* The order receives a fresh queue sequence and joins behind existing equal-price, equal-fee orders.
-* The original maker age and signed reprice version stay unchanged. A pending signed reprice or
-  cancellation is not invalidated by a top-up; nonce invalidation remains the way to revoke it.
-* Added fees follow the existing non-refundable settlement rule: proportional consumption on fills,
-  with the remainder going to the FeeVault on closure or cancellation. They are not keeper rewards.
-
-The Router transfers USDC to PoolManager and credits the hook before the library rekeys the fee
-queue and mints the added escrow claims. The price-level bitmap and order counts stay unchanged.
-PoolManager requires balanced currency deltas at unlock completion; a payment failure, short payment
-or invalid amendment reverts funding and queue changes together. The hook emits:
-
-```solidity
-event AsyncOrderPriorityFeeUpdated(
-    PoolId indexed poolId, bytes32 indexed orderId, uint256 addedFee, uint256 newPriorityFee
-);
-```
-
-The update uses the live order after payment. If a token callback partially fills it, the delta is
-added to that remainder; if the order closes during payment, the transaction reverts. Supported USDC
-transfers do not normally make such callbacks, but this behavior is tested.
-
-## Agent choice: top up, or top up and match
-
-A top-up does not attempt matching and does not pay the Router's native MEV tax. It still costs
-transaction gas. Use it when raising priority for future liquidity. When compatible liquidity is
-already visible, combine it with a bounded matching call:
-
-```solidity
-bytes[] memory calls = new bytes[](https://github.com/asyncswap/contracts/blob/main/docs/2);
-calls[0] = abi.encodeCall(router.topUpPriorityFee, (order, addedFee));
-calls[1] = abi.encodeCall(router.matchBook, (order.key, uint8(8)));
-router.multicall(calls);
-```
-
-`maxMatches` must be 1–8. The matcher processes the book's best executable pairs, so the targeted
-order is not guaranteed a fill within that bound. If no crossing pair exists, matching may succeed
-without a fill and the top-up remains committed. If either call reverts, the entire batch reverts.
-This is book matching; LP retries remain the separate `fillFromPoolLiquidity` path.
-
-Read the live remaining bid and order state, choose a spending limit, then simulate the exact call
-or multicall before submission. Simulation does not reserve liquidity. Retrying the same successful
-top-up in a new transaction adds the delta again; check the receipt and current bid before retrying.
-
-For transaction-cost measurements and reproduction instructions, see [the top-up benchmark](https://github.com/asyncswap/contracts/blob/main/benchmarks/topups/README.md).
-
-Sources: [Router](https://github.com/asyncswap/contracts/blob/main/src/Router.sol), [hook](https://github.com/asyncswap/contracts/blob/main/src/AsyncSwap.sol),
-[fee amendments](https://github.com/asyncswap/contracts/blob/main/src/libraries/PriorityFeeUpdates.sol), and
-[tests](https://github.com/asyncswap/contracts/blob/main/test/PriorityFeeTopUp.t.sol).
 
 # Contract call sequences
 
@@ -1429,47 +1280,487 @@ difference comes from averaging the gap linearly in ticks while the pool's price
 deploys it through the shared CREATE2 deployer (`script/00_DeployDynamicFeeOrdering.s.sol`, salt
 `asyncswap.v2.DynamicFeeOrdering`) before `AsyncMatching`, and records it in `deployments/<chainId>/`.
 
+# Flash fills and non-numeraire pools
+
+A flash fill lets a filler fill an order with no inventory. The Router gives the filler the order's escrowed input
+first, as ERC-6909 claims, calls the filler back inside its own `PoolManager.unlock`, and only then collects the
+maker's output. Inside the callback the filler can swap on any Uniswap v4 pool, fill other Async Swap orders with
+`fillOrderInCallback`, and run `matchBookInCallback`, in a loop it controls. This is v4 flash accounting: nothing
+has to be funded up front, as long as every delta is zero when the unlock ends.
+
+## Interfaces
+
+* `IAsyncSwapCallback`, served by the Router: `fillOrderWithCallback` opens a fill; `fillOrderInCallback` and
+  `matchBookInCallback` work only while that callback runs, and only for its filler; `mevTaxFor` and
+  `mevTaxOwed` price the tax.
+* `IAsyncSwapFlashFiller`, implemented by the filler: `asyncSwapFlashFill(order, amountIn, amountOwed, data)`.
+* `AsyncSwapFlashFiller` (`src/periphery`): an abstract base that implements the callback. Inherit it and write
+  `_route`.
+
+The Router serves `IAsyncSwapCallback` from `RouterFlashFills`, a module it creates in its constructor and runs by
+DELEGATECALL from its `fallback`, so every call runs as the Router. The Router's `unlockCallback` forwards a
+`FlashFill` unlock to the same module. On the hook side, `AsyncSwap.flashFill(args)` is Router only and runs three
+ops in the linked `MultiAsset` library: 0 begin, 1 settle, 2 fill paid in claims.
+
+## Flow
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Owner as Filler owner
+    participant F as Filler (AsyncSwapFlashFiller)
+    participant R as Router + RouterFlashFills
+    participant PM as PoolManager
+    participant H as AsyncSwap hook
+    participant MA as MultiAsset
+    participant V4 as Any v4 pool
+
+    Owner->>F: fill(order, maxPrice, data)
+    F->>R: fillOrderWithCallback(order, maxPrice, data)
+    R->>PM: unlock(FlashFill)
+    PM->>R: unlockCallback, forwarded to RouterFlashFills
+    R->>H: asyncOrderInfo and auctionPremium
+    Note over R: live minimum + premium within maxPrice,<br/>live input at least order.amountIn
+    R->>PM: mint MEV tax to FeeVault (Router now owes ETH)
+    R->>H: flashFill(op 0 begin)
+    H->>MA: run: close the order, settle its bid,<br/>credit input less 0.02% to the filler as claims
+    R->>R: tstore filler slot
+    R->>F: asyncSwapFlashFill(order, amountIn, amountOwed + premium, data)
+    rect rgba(128, 128, 128, 0.12)
+        Note over F,V4: _route: any mix, any order
+        F->>PM: burn claims, swap, take, settle, mint
+        PM->>V4: swap
+        loop Nested fills
+            F->>R: fillOrderInCallback(other, maxPrice)
+            R->>H: asyncOrderInfo, auctionPremium, check maxPrice
+            R->>PM: mint MEV tax to FeeVault (Router owes more)
+            R->>PM: transferFrom(filler, hook, other's output claims)
+            R->>H: flashFill(op 2 fill)
+            H->>MA: pay its maker, credit its input less 0.02% to the filler as claims
+        end
+        opt Continue a crossed book
+            F->>R: matchBookInCallback(key, maxMatches)
+            R->>H: matchBook
+        end
+        F->>PM: approve(Router, output id, amountOwed)
+        F->>R: mevTaxOwed()
+        F->>PM: sync(ETH), settleFor(Router) with the tax owed
+    end
+    R->>R: clear filler slot
+    R->>PM: transferFrom(filler, hook, amountOwed output claims)
+    R->>H: flashFill(op 1 settle)
+    H->>MA: pay the maker its minimum less 0.02%
+    R->>PM: settle any prepaid msg.value, check the Router's ETH delta
+    Note over R,PM: delta < 0 reverts MevTaxUnpaid(owed),<br/>delta > 0 is taken back to the filler
+    R-->>PM: callback returns, unlock ends only if every delta is zero
+```
+
+Every payment inside a flash fill is a claim: the order's input is credited to the filler as claims, a nested
+fill pulls its output from the filler as claims (`transferFrom`, so the filler approves the Router per currency),
+and the final maker check pulls the owed output as claims. A route that only moves between Async Swap books never
+opens a PoolManager delta at all. Swaps on other v4 pools are bridged with `burn` (claims to credit) and `mint`
+(credit to claims). Native ETH is claim id 0.
+
+The maker of the outer order is paid as in a plain fill: ERC-20 output as tokens, native output as claims. Any
+surplus above `amountOwed` stays with the filler.
+
+## Paying the MEV tax
+
+Each flash fill owes the MEV tax once per fill: the outer fill and every `fillOrderInCallback`.
+`matchBookInCallback` pays none, as `matchBook` is open to anyone anyway. The tax is paid flash-accounting style:
+
+```mermaid
+flowchart LR
+    A["Each fill:<br/>Router mints the tax to FeeVault<br/>as native claims"] --> B["Router's ETH delta<br/>goes negative by the tax"]
+    B --> C{"Who pays?"}
+    C -- "msg.value on fillOrderWithCallback" --> D["Router settles the prepayment<br/>after the callback"]
+    C -- "In the callback" --> E["Filler: sync(ETH),<br/>settleFor{value: mevTaxOwed()}(Router)"]
+    D --> G{"Router's ETH delta"}
+    E --> G
+    G -- "below zero" --> X["revert MevTaxUnpaid(owed)"]
+    G -- "zero" --> OK["unlock closes"]
+    G -- "above zero" --> S["mint the surplus to the filler<br/>as native claims"]
+```
+
+* Off chain, `mevTaxFor(fills)` quotes the tax for `fills` fills. Call it with the gas price you will send
+  (`eth_call` with `gasPrice`, or `forge script --with-gas-price`).
+* Inside the callback, `mevTaxOwed()` returns exactly what the Router still owes: every fill charged so far
+  less what was paid.
+* With no priority fee the tax is zero.
+* Anything paid above the tax comes back to the filler as native claims (id 0), with
+  `MevTaxRefunded(filler, amount)` stating the amount.
+
+`AsyncSwapFlashFiller` pays `mevTaxOwed()` from its own ETH balance at the end of the callback.
+`ethNeeded(fills)` tells the owner how much ETH to send with `fill`, and `script/FlashFill.s.sol` sends exactly
+that. `withdraw` returns surplus ETH and claims to the owner.
+
+## Safety rules
+
+| Rule | Enforcement |
+|---|---|
+| The flash-filled order cannot be repriced, cancelled, topped up, matched or filled again during the callback. | Op 0 deletes it before the callback; later calls find `OrderNotFound`. |
+| No other Router entry point runs during the callback. | Each opens its own `unlock`, which v4 refuses (`AlreadyUnlocked`). A nested `fillOrderWithCallback` reverts `FlashFillActive`. |
+| Only the active filler may use the in-callback entry points. | `onlyFlashFiller` reads the transient filler slot, cleared before the output is collected. |
+| The maker check is on the final amount only. | The owed output is pulled once, after the callback. |
+| Resting orders filled inside a flash fill are never worse off. | `fillOrderInCallback` applies the same live minimum, `maxPrice`, `order.amountIn` bound and 0.02% fees as `fillOrder`. |
+| Dutch auction makers get their premium. | Both entry points read `auctionPremium` before the hook closes the order, bound floor + premium by `maxPrice`, and pay the premium to the maker in tokens. Plain fills revert `AuctionRunning` while it is live. |
+| Only the Router drives the hook side. | `flashFill` reverts `NotTrustedRouter` for any other caller and checks the maker's executor grant. Op 1 only settles the order op 0 opened in the same transaction (transient record in the hook). |
+
+## Non-numeraire pools
+
+A maker can place an order on a pool without the numeraire, for example ETH/TOKEN. Fillers fill it like any
+order, and a flash fill routes it through the two numeraire books with no inventory: sell into one book, buy from
+the other, and the USDC in the middle nets to zero inside the PoolManager.
+
+```mermaid
+flowchart LR
+    O["Order on ETH/TOKEN<br/>sells ETH for TOKEN"] -->|"op 0: ETH claims to filler"| F["Flash filler"]
+    F -->|"fillOrderInCallback:<br/>pay ETH, get USDC"| B1["ETH/USDC book"]
+    F -->|"fillOrderInCallback:<br/>pay USDC, get TOKEN"| B2["TOKEN/USDC book"]
+    F -->|"op 1: TOKEN claims to the maker"| O
+```
+
+| Rule | Detail |
+|---|---|
+| Who may open one | Anyone, once both tokens already have a numeraire pool on this hook with the same tick spacing. Otherwise `MultiAsset.initialize` reverts `NumeraireRequired`. The check reads only the hook's storage. |
+| Fee | Dynamic-fee flag, as for every pool. |
+| Quote side | `currency1`. Orders paying `currency1` are bids, orders paying `currency0` are asks. |
+| Minimum order | Each side's decimal floor, `10^(decimals - assetPrecision)` of that token, at least 1 unit. No dollar minimum. |
+| Priority bids | Not allowed, since bids are paid in the numeraire. A nonzero `priorityFee` or a top-up reverts `PriorityFeeNeedsNumeraire`. |
+
+The floors stop dust, not small orders: 0.0001 of a cheap token can be worth very little. Stablecoins other than
+the numeraire are ordinary tokens here.
+
+# Dutch auction orders
+
+A maker can open a resting order with a short Dutch auction. The order rests in the book at the maker's minimum
+output, the **floor**, the whole time. On top of it, flash fillers pay a **premium** that starts high and falls in a
+straight line to zero. Fillers fill as soon as the total works for them, so the maker gets the best price they
+compete for. When the auction ends the premium is zero and the order is a plain good-till-cancelled order at the
+floor. Nothing has to be stepped, and no keeper is needed. The logic lives in the linked `DutchAuction` library; the
+auction record is stored in the hook by order id.
+
+## Start an auction
+
+Place the order at the amount you want to receive. Then call the hook directly:
+
+```solidity
+hook.startAuction(order, startAmountOutMin, duration);
+```
+
+* Only the maker can start an auction.
+* The order's current minimum output is the floor. `startAmountOutMin` must be above it: it is what a flash filler
+  pays in the start block. The app starts 1% above the floor.
+* `duration` is in blocks, from 1 to `DutchAuction.MAX_DURATION` (50,000). The app defaults to 60 seconds.
+* The hook emits `AuctionStarted(orderId, start, floor, startBlock, duration)`.
+
+The premium at block `b` is:
+
+```
+(start - floor) - (start - floor) * (b - startBlock) / duration
+```
+
+It rounds in the maker's favour and is zero once the duration ends. Read it with `hook.auctionPremium(order)`.
+
+```mermaid
+flowchart TD
+    P["auctionPremium(order)"] --> A{"Auction recorded?"}
+    A -- "No" --> Z["0"]
+    A -- "Yes" --> D{"Within the duration?"}
+    D -- "No" --> Z
+    D -- "Yes" --> O{"Order open, reprice count and<br/>minimum unchanged since the start?"}
+    O -- "No: closed, repriced or partly matched" --> Z
+    O -- "Yes" --> S["start - floor, falling to 0"]
+```
+
+## Fills
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Filler
+    participant R as Router
+    participant H as AsyncSwap hook
+    participant M as Maker
+
+    alt Flash fill (fillOrderWithCallback, fillOrderInCallback)
+        Filler->>R: fill with maxPrice
+        R->>H: asyncOrderInfo and auctionPremium
+        Note over R: floor + premium within maxPrice
+        R->>Filler: asyncSwapFlashFill(..., amountOwed = floor + premium)
+        R->>H: floor, as today: the hook pays the maker less 0.02%
+        R->>M: premium in tokens (claims burnt, then taken)
+    else Plain fill (Router.fillOrder)
+        Filler->>R: fillOrder(order, maxPrice)
+        R->>H: executeOrder
+        H-->>Filler: reverts AuctionRunning(premium) until the auction ends
+    else Book match or pool fill
+        Filler->>R: matchBook or fillFromPoolLiquidity
+        Note over R,H: pays the floor, the maker's own limit
+    end
+```
+
+* **Flash fills pay floor plus premium.** The Router reads the premium before the hook closes the order. The filler's
+  callback is asked for `amountOwed` = floor + premium and approves the Router for that total. The floor goes to the
+  hook as for any flash fill; the premium goes straight to the maker in tokens, with no trade fee on it. `maxPrice`
+  bounds the total. The Router emits `AuctionPremiumPaid(maker, filler, amount)`.
+* **Plain fills wait.** `executeOrder` reverts `AuctionRunning(premium)` while a premium is live, so a filler cannot
+  skip it by using `fillOrder`.
+* **Book matches and pool fills pay the floor.** A crossing order placed in the book during the auction matches at
+  the maker's floor. The maker still gets at least what they asked for; the premium is a bonus fillers compete for,
+  not a guarantee.
+
+## Stop or change an auction
+
+* Cancel the order as usual.
+* Or reprice it with `updatePrice` or a signed reprice. A maker reprice ends the premium, and the order rests at the
+  new price.
+* A partial book match also ends the premium, since the minimum it was measured against changed.
+* Calling `startAuction` again replaces the running auction, measured from the order's current minimum.
+
+# Priority fee top-ups
+
+Implemented in source; requires a new hook and Router deployment. The existing immutable deployments
+and the frozen audit scope do not include this endpoint.
+
+## API
+
+```solidity
+router.topUpPriorityFee(order, addedFee);
+```
+
+The caller must be `order.owner`, with sufficient USDC balance and ERC-20 allowance to the Router.
+A registered filling executor cannot top up another maker's order. Agents can submit from the maker's
+wallet or through that wallet's own authorized execution mechanism. There is no new relayed signature
+or Permit2 top-up endpoint in this version.
+
+`addedFee` is a positive delta in the numeraire's base units. With six-decimal USDC, `25_000` adds
+$0.025. The function identifies the order by chain, pool, owner, direction and salt; the amount,
+minimum output and fee supplied in the order struct may be stale. It adds to the bid currently stored
+on the order. For example, a $0.10 bid reduced to $0.075 by a partial fill becomes $0.10 after adding
+$0.025.
+
+The resulting bid must be at least `min(remaining USDC notional / 1000, pool priorityFeeCap)`, rounded
+down. The default cap is $0.10 and limits the required minimum, not the user's maximum bid. A partially
+consumed bid may sit below this minimum until amended, but a top-up must bring it back to the current
+minimum. The resulting bid cannot exceed `uint64.max` base units. Missing and closed orders revert.
+
+## Priority and settlement
+
+* The limit price and remaining input budget do not change.
+* Exact price remains the first ranking rule. A higher bid breaks equal-price ties.
+* The order receives a fresh queue sequence and joins behind existing equal-price, equal-fee orders.
+* The original maker age and signed reprice version stay unchanged. A pending signed reprice or
+  cancellation is not invalidated by a top-up; nonce invalidation remains the way to revoke it.
+* Added fees follow the existing non-refundable settlement rule: proportional consumption on fills,
+  with the remainder going to the FeeVault on closure or cancellation. They are not keeper rewards.
+
+The Router transfers USDC to PoolManager and credits the hook before the library rekeys the fee
+queue and mints the added escrow claims. The price-level bitmap and order counts stay unchanged.
+PoolManager requires balanced currency deltas at unlock completion; a payment failure, short payment
+or invalid amendment reverts funding and queue changes together. The hook emits:
+
+```solidity
+event AsyncOrderPriorityFeeUpdated(
+    PoolId indexed poolId, bytes32 indexed orderId, uint256 addedFee, uint256 newPriorityFee
+);
+```
+
+The update uses the live order after payment. If a token callback partially fills it, the delta is
+added to that remainder; if the order closes during payment, the transaction reverts. Supported USDC
+transfers do not normally make such callbacks, but this behavior is tested.
+
+## Agent choice: top up, or top up and match
+
+A top-up does not attempt matching and does not pay the Router's native MEV tax. It still costs
+transaction gas. Use it when raising priority for future liquidity. When compatible liquidity is
+already visible, combine it with a bounded matching call:
+
+```solidity
+bytes[] memory calls = new bytes[](https://github.com/asyncswap/contracts/blob/main/docs/2);
+calls[0] = abi.encodeCall(router.topUpPriorityFee, (order, addedFee));
+calls[1] = abi.encodeCall(router.matchBook, (order.key, uint8(8)));
+router.multicall(calls);
+```
+
+`maxMatches` must be 1–8. The matcher processes the book's best executable pairs, so the targeted
+order is not guaranteed a fill within that bound. If no crossing pair exists, matching may succeed
+without a fill and the top-up remains committed. If either call reverts, the entire batch reverts.
+This is book matching; LP retries remain the separate `fillFromPoolLiquidity` path.
+
+Read the live remaining bid and order state, choose a spending limit, then simulate the exact call
+or multicall before submission. Simulation does not reserve liquidity. Retrying the same successful
+top-up in a new transaction adds the delta again; check the receipt and current bid before retrying.
+
+For transaction-cost measurements and reproduction instructions, see [the top-up benchmark](https://github.com/asyncswap/contracts/blob/main/benchmarks/topups/README.md).
+
+Sources: [Router](https://github.com/asyncswap/contracts/blob/main/src/Router.sol), [hook](https://github.com/asyncswap/contracts/blob/main/src/AsyncSwap.sol),
+[fee amendments](https://github.com/asyncswap/contracts/blob/main/src/libraries/PriorityFeeUpdates.sol), and
+[tests](https://github.com/asyncswap/contracts/blob/main/test/PriorityFeeTopUp.t.sol).
+
+# Signed price changes
+
+```
+UpdatePrice(address maker,address tokenIn,address tokenOut,uint256 amountIn,uint256 newAmountOutMin,bytes32 orderId,uint64 createdSequence,uint32 reprices,uint256 nonce,uint256 deadline)
+CancelOrder(address maker,address tokenIn,address tokenOut,bytes32 orderId,uint64 createdSequence,uint256 nonce,uint256 deadline)
+```
+
+A signed price change identifies one order with `orderId` and `uint64 createdSequence`
+(`orderCreatedSequence(poolId, orderId)`), and one price version of it with `uint32 reprices`
+(`orderReprices(poolId, orderId)`), the number of times it has been repriced. `amountIn` is the order's
+input when signed; the relayer passes it to `updatePriceWithSig(order, amountIn, newAmountOutMin, nonce,
+deadline, signature)`.
+
+Every reprice, direct or signed, increments `reprices`, so a reprice signature the maker never relayed
+cannot undo a later reprice. Matches do not move it: if partial matches shrink the order before the reprice
+lands, the signed `amountIn` and `newAmountOutMin` are applied as a price to the remainder, with the minimum
+rounded up, instead of the signature failing (L-01 in
+[the 2026-11-01 review](https://github.com/asyncswap/contracts/blob/2739d6c/audit/lsp_security_review_2026-11-01.md)). A live input larger than the signed
+one is rejected. Cancelling and recreating an identical order gives it a new `createdSequence`, so an unused
+signature for the cancelled order cannot change the replacement.
+
+Signed cancels bind `createdSequence` but not the order's size: a cancel covers whatever remains.
+
+Earlier versions bound the order's queue `sequence` (which a partial match can also move) and, before that,
+`createdSequence` alone; signatures of either kind must be signed again. The original incarnation fix is
+described below.
+
+Regression tests reproduce the vulnerability before the fix in Solidity, native Huff, and Python.
+After the fix, they check that the old signature is rejected, the replacement minimum and unused nonce
+are preserved, and a fresh signature successfully reprices the replacement using that nonce.
+
+Validation: 860 Solidity tests, 238 current Huff tests, and 43 Python model tests passed. Both Foundry
+suites skipped one RPC-dependent fork test. Shared stateful/matching/hash vectors passed on both
+implementations. Historical Huff storage-specific fixtures remain excluded from its current suite.
+The regenerated Lean models build; the added refinement lemmas check the encoder and distinct
+creation-sequence preimages, without claiming unconditional hash or signature security.
+
+[Logs and source fingerprints](https://github.com/asyncswap/contracts/blob/2739d6c/audit/validation/reprice-incarnation-2026-10-24/results.json).
+
+# Build and deploy
+
+v1.3.0 is deployed on **Unichain Sepolia** (test USDC) and **Robinhood Chain testnet** (test USDG). **Elysium testnet** (test USDC, native HYPE) runs a later build of the same protocol. See [addresses and previous deployments](/deployments). All nine release modules on each network have exact source matches on Sourcify. Mainnet remains subject to [audit and readiness checks](https://github.com/asyncswap/contracts/blob/main/MAINNET_READINESS.md).
+
+`AsyncMatching` is an external Solidity library linked into the hook. The deployment wrapper deploys `TickPrice`, `DynamicFeeOrdering`, `TickBitmap`, `EligiblePrice`, `PriorityFeeUpdates`, `MultiAsset`, `DutchAuction`, `AsyncMatching` and `IncomingMatching` first and links them into the hook. The Router creates its flash-fill module, `RouterFlashFills`, in its constructor. `script/deploy.sh <chain-key> [dry-run|broadcast|verify]` deploys the libraries through the shared CREATE2 deployer, links the hook bytecode, mines the hook salt, deploys the hook and Router, and records the addresses under `deployments/<chainId>/`. `verify` publishes sources through Sourcify, tries Blockscout, and writes standard JSON inputs for manual upload. An `ASYNC_MATCHING_LIBRARY_ADDRESS` override must match this build's predicted address. Foundry links the libraries automatically in tests.
+
+The bitmap changes the order-book storage layout and requires a new hook deployment. Existing radix state cannot be reused as bitmap state. The default compiler remains solc 0.8.26.
+
+Install dependencies and run the contract suite with:
+
+```sh
+forge soldeer install
+FOUNDRY_INVARIANT_RUNS=64 FOUNDRY_INVARIANT_DEPTH=64 forge test --use solar
+```
+
+## Modules and libraries
+
+Measured with solc, the hook and Router sit near the EIP-170 limit, so most logic runs in linked libraries and one
+Router module. Public library functions run by DELEGATECALL in the hook's context, so escrow, books and transient
+records stay in the hook.
+
+```mermaid
+flowchart TB
+    subgraph RouterSide["Router side"]
+        Router["Router"]
+        RFF["RouterFlashFills<br/>created in the Router's constructor"]
+        Router -.->|"fallback() and FlashFill unlock:<br/>DELEGATECALL, runs as the Router"| RFF
+    end
+
+    subgraph HookSide["AsyncSwap hook + linked libraries"]
+        Hook["AsyncSwap"]
+        IM["IncomingMatching<br/>stage · matchNewOrder · venue choice"]
+        AM["AsyncMatching<br/>matchBook · fill · cancel · updatePrice<br/>fillFromPoolLiquidity"]
+        MA["MultiAsset<br/>initialize (pool setup) · run (flashFill ops)"]
+        DA["DutchAuction<br/>start · step"]
+        PFU["PriorityFeeUpdates<br/>topUp"]
+        DFO["DynamicFeeOrdering<br/>charge"]
+        TP["TickPrice<br/>limit price to tick key"]
+        TB["TickBitmap"]
+        EP["EligiblePrice"]
+        AF["AsyncFiller (internal)<br/>State, Book, fees, bids"]
+
+        Hook -.->|linked| IM
+        Hook -.->|linked| AM
+        Hook -.->|linked| MA
+        Hook -.->|linked| DA
+        Hook -.->|linked| PFU
+        IM -.->|linked| AM
+        AM -.->|linked| DFO
+        AM -.->|linked| TP
+        AM -.->|linked| TB
+        AM -.->|linked| EP
+        MA -.->|linked| EP
+        PFU -.->|linked| EP
+        DA -.->|linked| TP
+        DA -.->|linked| EP
+        AM --> AF
+        MA --> AF
+        DA --> AF
+    end
+
+    Router -->|calls| Hook
+    RFF -->|"flashFill(op), auctionPremium,<br/>asyncOrderInfo, matchBook"| Hook
+```
+
+`RouterFlashFills` called directly reaches the hook as itself, not as the Router, and `flashFill` refuses it
+(`NotTrustedRouter`). Its code counts toward the Router's initcode, not its runtime.
+
+## Deployment shape
+
+```mermaid
+flowchart LR
+    D["CREATE2 deployer"] -->|fixed salts, same address on every chain| Libs["TickPrice · DynamicFeeOrdering · TickBitmap<br/>EligiblePrice · PriorityFeeUpdates · MultiAsset<br/>DutchAuction · AsyncMatching · IncomingMatching"]
+    Libs -.->|linked into bytecode| Hook["AsyncSwap hook<br/>mined salt for the hook flags"]
+    D --> Hook
+    Hook -->|constructor| Vault["FeeVault"]
+    Owner["Deployer"] -->|CREATE| Router["Router(PoolManager, hook, Permit2, MEV_TAX_GAS)"]
+    Router -->|constructor: new| RFF["RouterFlashFills"]
+    Owner -->|CREATE| Claims["NativeClaims · TokenClaims"]
+    Anyone["Anyone"] -->|PoolManager.initialize| Pool["Pool: dynamic fee, hook address"]
+```
+
+`script/deploy.sh <chain-key> [dry-run|broadcast|verify]` runs this sequence from `script/config/chains.json`.
+`MEV_TAX_GAS` comes from the chain's `deployment.mevTaxGas`: 20,000,000 on Unichain, whose blocks are ordered by
+priority fee, and 0 on chains ordered another way, where it would only tax ordinary tips. Measure contract
+sizes with `forge build && python3 script/check-contract-sizes.py`.
+
 # Deployments
 
-Async Swap v1.3.0 is deployed on Unichain Sepolia and Robinhood Chain testnet, with the bounded tick bitmap and funded priority-fee top-ups. Elysium testnet runs a later build of the same protocol (source `3eccc848`). No mainnet deployment is included.
+Async Swap v1.3.0 is deployed on Unichain Sepolia and Robinhood Chain testnet, with the bounded tick bitmap and funded priority-fee top-ups. No mainnet deployment is included.
 The current testnet addresses and hook start blocks below match the per-chain deployment registries.
 
 ## Contracts
 
-|  | Unichain Sepolia (1301) | Robinhood Chain testnet (46630) | Elysium testnet (99801) |
-| --- | --- | --- | --- |
-| `AsyncSwap` (hook) | [`0x914B6D0B00f0897a1FdaE43329556F477cf86888`](https://sepolia.uniscan.xyz/address/0x914B6D0B00f0897a1FdaE43329556F477cf86888) | [`0x917943DEE316842D941FE188bE7f149Dc3D32888`](https://explorer.testnet.chain.robinhood.com/address/0x917943DEE316842D941FE188bE7f149Dc3D32888) | [`0x91bb44fDEfdec74aaCbe7EE92A51C2eA427E6888`](https://testnet.elysium.kinetiq.xyz/address/0x91bb44fDEfdec74aaCbe7EE92A51C2eA427E6888) |
-| `Router` | [`0xd31b1B308090e461c9944510fECdA447f849Ca52`](https://sepolia.uniscan.xyz/address/0xd31b1B308090e461c9944510fECdA447f849Ca52) | [`0xA93F36580aBA92a85A8C75B0c6f52C213c0226A5`](https://explorer.testnet.chain.robinhood.com/address/0xA93F36580aBA92a85A8C75B0c6f52C213c0226A5) | [`0x4f3aBD7F7afe42BdF3c6E187323d9CbD1271b588`](https://testnet.elysium.kinetiq.xyz/address/0x4f3aBD7F7afe42BdF3c6E187323d9CbD1271b588) |
-| `FeeVault` | [`0x8FD7A76C8E440B3807216fe59fC7d653607Cb19a`](https://sepolia.uniscan.xyz/address/0x8FD7A76C8E440B3807216fe59fC7d653607Cb19a) | [`0xbB3570634FB375c483046534b42e77B0599DF8f2`](https://explorer.testnet.chain.robinhood.com/address/0xbB3570634FB375c483046534b42e77B0599DF8f2) | [`0xDeEdAe80F60d1c0B0B4Ac28bdF1BBD219c91d079`](https://testnet.elysium.kinetiq.xyz/address/0xDeEdAe80F60d1c0B0B4Ac28bdF1BBD219c91d079) |
-| `AsyncMatching` | [`0x25d47EC632B406D307e5d3803b13015452156521`](https://sepolia.uniscan.xyz/address/0x25d47EC632B406D307e5d3803b13015452156521) | [`0x25d47EC632B406D307e5d3803b13015452156521`](https://explorer.testnet.chain.robinhood.com/address/0x25d47EC632B406D307e5d3803b13015452156521) | [`0xA05Dd653264A724df5A4A9e54759c3CEbaFa14b7`](https://testnet.elysium.kinetiq.xyz/address/0xA05Dd653264A724df5A4A9e54759c3CEbaFa14b7) |
-| `TickPrice` | [`0xDd2b08533dB75ED63AEe52D9b3e2c8DaA1C63b61`](https://sepolia.uniscan.xyz/address/0xDd2b08533dB75ED63AEe52D9b3e2c8DaA1C63b61) | [`0xDd2b08533dB75ED63AEe52D9b3e2c8DaA1C63b61`](https://explorer.testnet.chain.robinhood.com/address/0xDd2b08533dB75ED63AEe52D9b3e2c8DaA1C63b61) | [`0x9c5B3e4cB505412E7A0017695D00a4A7453f57cB`](https://testnet.elysium.kinetiq.xyz/address/0x9c5B3e4cB505412E7A0017695D00a4A7453f57cB) |
-| `DynamicFeeOrdering` | [`0x4c5901d2d168106C2fC274eF9445e085e9164Ae3`](https://sepolia.uniscan.xyz/address/0x4c5901d2d168106C2fC274eF9445e085e9164Ae3) | [`0x4c5901d2d168106C2fC274eF9445e085e9164Ae3`](https://explorer.testnet.chain.robinhood.com/address/0x4c5901d2d168106C2fC274eF9445e085e9164Ae3) | [`0x2f43586f3b729d45dbCd07CA645e66Aef933C61D`](https://testnet.elysium.kinetiq.xyz/address/0x2f43586f3b729d45dbCd07CA645e66Aef933C61D) |
-| `TickBitmap` | [`0x977Aee08690CB39A5dab41937eCdbD70e1Bf4a21`](https://sepolia.uniscan.xyz/address/0x977Aee08690CB39A5dab41937eCdbD70e1Bf4a21) | [`0x977Aee08690CB39A5dab41937eCdbD70e1Bf4a21`](https://explorer.testnet.chain.robinhood.com/address/0x977Aee08690CB39A5dab41937eCdbD70e1Bf4a21) | [`0x977Aee08690CB39A5dab41937eCdbD70e1Bf4a21`](https://testnet.elysium.kinetiq.xyz/address/0x977Aee08690CB39A5dab41937eCdbD70e1Bf4a21) |
-| `EligiblePrice` | [`0x5C51B17E1b1D842C168aeDcF001014Fe55b60f8e`](https://sepolia.uniscan.xyz/address/0x5C51B17E1b1D842C168aeDcF001014Fe55b60f8e) | [`0x5C51B17E1b1D842C168aeDcF001014Fe55b60f8e`](https://explorer.testnet.chain.robinhood.com/address/0x5C51B17E1b1D842C168aeDcF001014Fe55b60f8e) | [`0x5C51B17E1b1D842C168aeDcF001014Fe55b60f8e`](https://testnet.elysium.kinetiq.xyz/address/0x5C51B17E1b1D842C168aeDcF001014Fe55b60f8e) |
-| `PriorityFeeUpdates` | [`0xB4852dD48089D4ec47e8f622111FE305F70dDB6C`](https://sepolia.uniscan.xyz/address/0xB4852dD48089D4ec47e8f622111FE305F70dDB6C) | [`0xB4852dD48089D4ec47e8f622111FE305F70dDB6C`](https://explorer.testnet.chain.robinhood.com/address/0xB4852dD48089D4ec47e8f622111FE305F70dDB6C) | [`0xbBb97F9A1655814f1c6C62bDD1Fe26092a0a9D7B`](https://testnet.elysium.kinetiq.xyz/address/0xbBb97F9A1655814f1c6C62bDD1Fe26092a0a9D7B) |
-| `IncomingMatching` | | | [`0x57510fc2402Ba4346f38085b963d3429FBdf6131`](https://testnet.elysium.kinetiq.xyz/address/0x57510fc2402Ba4346f38085b963d3429FBdf6131) |
-| PoolManager | [`0x00B036B58a818B1BC34d502D3fE730Db729e62AC`](https://sepolia.uniscan.xyz/address/0x00B036B58a818B1BC34d502D3fE730Db729e62AC) | [`0x8366a39CC670B4001A1121B8F6A443A643e40951`](https://explorer.testnet.chain.robinhood.com/address/0x8366a39CC670B4001A1121B8F6A443A643e40951) | [`0x67E44b69D10737dF41f5a98078072B817016B871`](https://testnet.elysium.kinetiq.xyz/address/0x67E44b69D10737dF41f5a98078072B817016B871) |
-| Numeraire | USDC [`0x31d0220469e10c4e71834a79b1f276d740d3768f`](https://sepolia.uniscan.xyz/address/0x31d0220469e10c4e71834a79b1f276d740d3768f) | Paxos USDG [`0x7E955252E15c84f5768B83c41a71F9eba181802F`](https://explorer.testnet.chain.robinhood.com/address/0x7E955252E15c84f5768B83c41a71F9eba181802F) | USDC [`0x7d29d8047b905000459c0e80c34a26ceedcb47b2`](https://testnet.elysium.kinetiq.xyz/address/0x7d29d8047b905000459c0e80c34a26ceedcb47b2) |
-| Hook start block | 67,049,925 | 149,102,588 | 26,826,205 |
+|  | Unichain Sepolia (1301) | Robinhood Chain testnet (46630) |
+| --- | --- | --- |
+| `AsyncSwap` (hook) | [`0x914B6D0B00f0897a1FdaE43329556F477cf86888`](https://sepolia.uniscan.xyz/address/0x914B6D0B00f0897a1FdaE43329556F477cf86888) | [`0x917943DEE316842D941FE188bE7f149Dc3D32888`](https://explorer.testnet.chain.robinhood.com/address/0x917943DEE316842D941FE188bE7f149Dc3D32888) |
+| `Router` | [`0xd31b1B308090e461c9944510fECdA447f849Ca52`](https://sepolia.uniscan.xyz/address/0xd31b1B308090e461c9944510fECdA447f849Ca52) | [`0xA93F36580aBA92a85A8C75B0c6f52C213c0226A5`](https://explorer.testnet.chain.robinhood.com/address/0xA93F36580aBA92a85A8C75B0c6f52C213c0226A5) |
+| `FeeVault` | [`0x8FD7A76C8E440B3807216fe59fC7d653607Cb19a`](https://sepolia.uniscan.xyz/address/0x8FD7A76C8E440B3807216fe59fC7d653607Cb19a) | [`0xbB3570634FB375c483046534b42e77B0599DF8f2`](https://explorer.testnet.chain.robinhood.com/address/0xbB3570634FB375c483046534b42e77B0599DF8f2) |
+| `AsyncMatching` | [`0x25d47EC632B406D307e5d3803b13015452156521`](https://sepolia.uniscan.xyz/address/0x25d47EC632B406D307e5d3803b13015452156521) | [`0x25d47EC632B406D307e5d3803b13015452156521`](https://explorer.testnet.chain.robinhood.com/address/0x25d47EC632B406D307e5d3803b13015452156521) |
+| `TickPrice` | [`0xDd2b08533dB75ED63AEe52D9b3e2c8DaA1C63b61`](https://sepolia.uniscan.xyz/address/0xDd2b08533dB75ED63AEe52D9b3e2c8DaA1C63b61) | [`0xDd2b08533dB75ED63AEe52D9b3e2c8DaA1C63b61`](https://explorer.testnet.chain.robinhood.com/address/0xDd2b08533dB75ED63AEe52D9b3e2c8DaA1C63b61) |
+| `DynamicFeeOrdering` | [`0x4c5901d2d168106C2fC274eF9445e085e9164Ae3`](https://sepolia.uniscan.xyz/address/0x4c5901d2d168106C2fC274eF9445e085e9164Ae3) | [`0x4c5901d2d168106C2fC274eF9445e085e9164Ae3`](https://explorer.testnet.chain.robinhood.com/address/0x4c5901d2d168106C2fC274eF9445e085e9164Ae3) |
+| `TickBitmap` | [`0x977Aee08690CB39A5dab41937eCdbD70e1Bf4a21`](https://sepolia.uniscan.xyz/address/0x977Aee08690CB39A5dab41937eCdbD70e1Bf4a21) | [`0x977Aee08690CB39A5dab41937eCdbD70e1Bf4a21`](https://explorer.testnet.chain.robinhood.com/address/0x977Aee08690CB39A5dab41937eCdbD70e1Bf4a21) |
+| `EligiblePrice` | [`0x5C51B17E1b1D842C168aeDcF001014Fe55b60f8e`](https://sepolia.uniscan.xyz/address/0x5C51B17E1b1D842C168aeDcF001014Fe55b60f8e) | [`0x5C51B17E1b1D842C168aeDcF001014Fe55b60f8e`](https://explorer.testnet.chain.robinhood.com/address/0x5C51B17E1b1D842C168aeDcF001014Fe55b60f8e) |
+| `PriorityFeeUpdates` | [`0xB4852dD48089D4ec47e8f622111FE305F70dDB6C`](https://sepolia.uniscan.xyz/address/0xB4852dD48089D4ec47e8f622111FE305F70dDB6C) | [`0xB4852dD48089D4ec47e8f622111FE305F70dDB6C`](https://explorer.testnet.chain.robinhood.com/address/0xB4852dD48089D4ec47e8f622111FE305F70dDB6C) |
+| PoolManager | [`0x00B036B58a818B1BC34d502D3fE730Db729e62AC`](https://sepolia.uniscan.xyz/address/0x00B036B58a818B1BC34d502D3fE730Db729e62AC) | [`0x8366a39CC670B4001A1121B8F6A443A643e40951`](https://explorer.testnet.chain.robinhood.com/address/0x8366a39CC670B4001A1121B8F6A443A643e40951) |
+| Numeraire | USDC [`0x31d0220469e10c4e71834a79b1f276d740d3768f`](https://sepolia.uniscan.xyz/address/0x31d0220469e10c4e71834a79b1f276d740d3768f) | Paxos USDG [`0x7E955252E15c84f5768B83c41a71F9eba181802F`](https://explorer.testnet.chain.robinhood.com/address/0x7E955252E15c84f5768B83c41a71F9eba181802F) |
+| Hook start block | 67,049,925 | 149,102,588 |
 
 How to read the table:
 
 * **`AsyncSwap`, `Router`, `FeeVault`** are the protocol. The hook address is mined per chain for
   its Uniswap v4 permission bits, so it differs by chain, and `FeeVault` is created by the hook's
   constructor. Router addresses depend on the deployer nonce on each chain.
-* **`AsyncMatching`, `TickPrice`, `DynamicFeeOrdering`, `TickBitmap`, `EligiblePrice`, `PriorityFeeUpdates`** (and, on Elysium, `IncomingMatching`) are linked libraries, created through the
+* **`AsyncMatching`, `TickPrice`, `DynamicFeeOrdering`, `TickBitmap`, `EligiblePrice`, `PriorityFeeUpdates`** are linked libraries, created through the
   deterministic CREATE2 deployer (`0x4e59b44847b379578588920cA78FbF26c0B4956C`) with fixed salts.
-  Identical bytecode gets the same address on every chain. Elysium's later build changed four of them, so
-  those addresses differ there.
+  Identical bytecode gets the same address on every chain.
 * **Pool parameters are fixed at deployment.** No setter changes them and anyone can open a pool. On
   these hooks `minOrder` is 0 (no dollar minimum) and `assetPrecision` is 4: an order's asset side
   must be at least 0.0001 of a whole token, or 10^(decimals - 4) base units. The optional priority bid's
   minimum is capped at $0.10, derived from the numeraire's decimals. Routers batch calls with `multicall`.
 * **`WithdrawalRouter` entries in the registries are not for these hooks.** They were deployed for
   earlier hooks and are kept as a record. Cancels and claims go through the `Router` above.
-* **PoolManager** is the Uniswap v4 singleton the hook is attached to. Unichain Sepolia and
-  Robinhood testnet use existing instances. Elysium testnet has no canonical Uniswap v4 instance, so
-  its PoolManager was deployed with the protocol.
+* **PoolManager** is the existing Uniswap v4 singleton on each chain that the hook is attached to.
 * **Numeraire** is the stablecoin every pool is priced in.
 * **Hook start block** is where an indexer should start reading the hook's events.
 
@@ -1502,7 +1793,6 @@ receipts, measured gas and verification links.
 | --- | --- | --- | --- |
 | Unichain Sepolia | 1301 | ETH | Uniswap's PoolManager. |
 | Robinhood Chain testnet | 46630 | ETH | No Circle USDC; the numeraire is Paxos USDG (6 decimals) from [faucet.paxos.com](https://faucet.paxos.com). An Arbitrum chain: `block.number` inside contracts is the L1 block, so start blocks come from receipts. |
-| Elysium testnet | 99801 | HYPE | Kinetiq's EVM chain on HyperEVM. The numeraire is bridged USDC (6 decimals). Explorer: [testnet.elysium.kinetiq.xyz](https://testnet.elysium.kinetiq.xyz). |
 
 ## Faucets
 
@@ -1512,7 +1802,6 @@ Testnet gas and numeraire for trying the protocol:
 | --- | --- |
 | Unichain Sepolia | ETH from the faucets in the [Unichain docs](https://docs.unichain.org/docs/tools/faucets); USDC from [Circle](https://faucet.circle.com/) |
 | Robinhood Chain testnet | ETH from [faucet.testnet.chain.robinhood.com](https://faucet.testnet.chain.robinhood.com/); USDG from [faucet.paxos.com](https://faucet.paxos.com) |
-| Elysium testnet | HYPE from [elysium.kinetiq.xyz/testnet-faucet](https://elysium.kinetiq.xyz/testnet-faucet) |
 
 ## Deploying
 
@@ -2029,7 +2318,7 @@ match the code on `main`. Each page links to its source file.
 
 # AsyncSwap
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/AsyncSwap.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/AsyncSwap.sol)
 
 **Inherits:** [BaseHook](/reference/src/BaseHook), EIP712
 
@@ -3574,7 +3863,7 @@ struct UserParams {
 
 # FeeVault
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/FeeVault.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/FeeVault.sol)
 
 Holds and redeems protocol fee claims, never maker escrow.
 
@@ -3707,7 +3996,7 @@ error ZeroAddress();
 
 # ImmutableState
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/ImmutableState.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/ImmutableState.sol)
 
 **Title:** Immutable State
 
@@ -3759,7 +4048,7 @@ error NotPoolManager();
 
 # MatchingEngine
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/MatchingEngine.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/MatchingEngine.sol)
 
 **Title:** MatchingEngine
 
@@ -4232,7 +4521,7 @@ struct Book {
 
 # NativeClaims
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/NativeClaims.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/NativeClaims.sol)
 
 Redeems the caller's PoolManager native ETH claims to a chosen recipient.
 
@@ -4354,7 +4643,7 @@ error ReentrantRedemption();
 
 # Router
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/Router.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/Router.sol)
 
 **Inherits:** EIP712, Multicall
 
@@ -5131,7 +5420,7 @@ enum ActionType {
 
 # RouterFlashFills
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/RouterFlashFills.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/RouterFlashFills.sol)
 
 **Inherits:** [IAsyncSwapCallback](/reference/src/interfaces/IAsyncSwapCallback)
 
@@ -5607,7 +5896,7 @@ error MevTaxUnpaid(uint256 owed);
 
 # TokenClaims
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/TokenClaims.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/TokenClaims.sol)
 
 Redeems the caller's PoolManager currency claims to a chosen recipient.
 
@@ -5731,7 +6020,7 @@ error ReentrantRedemption();
 
 # BaseHook
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/BaseHook.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/BaseHook.sol)
 
 **Inherits:** IHooks, [ImmutableState](/reference/src/ImmutableState)
 
@@ -6391,7 +6680,7 @@ error HookNotImplemented();
 
 # IFeeOwner
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/FeeVault.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/FeeVault.sol)
 
 ## Functions
 
@@ -6411,7 +6700,7 @@ function owner() external view returns (address);
 
 # IAsyncSwapCallback
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/interfaces/IAsyncSwapCallback.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/interfaces/IAsyncSwapCallback.sol)
 
 **Title:** IAsyncSwapCallback
 
@@ -6528,7 +6817,7 @@ function mevTaxOwed() external view returns (uint256);
 
 # IAsyncSwapFlashFiller
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/interfaces/IAsyncSwapFlashFiller.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/interfaces/IAsyncSwapFlashFiller.sol)
 
 **Title:** IAsyncSwapFlashFiller
 
@@ -6569,7 +6858,7 @@ function asyncSwapFlashFill(AsyncOrder calldata order, uint256 amountIn, uint256
 
 # ISignatureTransfer
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/interfaces/ISignatureTransfer.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/interfaces/ISignatureTransfer.sol)
 
 **Title:** ISignatureTransfer
 
@@ -6662,7 +6951,7 @@ struct SignatureTransferDetails {
 
 # IIncomingLiquidity
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/libraries/IncomingMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/libraries/IncomingMatching.sol)
 
 <i>
   The hook's existing self-call boundary rolls back a failed LP attempt atomically.
@@ -6688,7 +6977,7 @@ function fillOrderFromPoolLiquidity(AsyncOrder calldata order, bytes32 id, uint1
 
 # AsyncFiller
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/libraries/AsyncFiller.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/libraries/AsyncFiller.sol)
 
 **Title:** AsyncFiller
 
@@ -7791,7 +8080,7 @@ struct Book {
 
 # AsyncMatching
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/libraries/AsyncMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/libraries/AsyncMatching.sol)
 
 Linked matching module operating on the hook's order and radix-book storage.
 
@@ -8664,7 +8953,7 @@ struct UpdateParams {
 
 # ClaimTransfers
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/libraries/ClaimTransfers.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/libraries/ClaimTransfers.sol)
 
 <i>
   At most 16 makers and the FeeVault can each receive two currencies in eight matches.
@@ -8744,7 +9033,7 @@ struct Batch {
 
 # CurrencySettler
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/libraries/CurrencySettler.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/libraries/CurrencySettler.sol)
 
 **Title:** CurrencySettler
 
@@ -8795,7 +9084,7 @@ function take(Currency currency, IPoolManager manager, address recipient, uint25
 
 # DutchAuction
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/libraries/DutchAuction.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/libraries/DutchAuction.sol)
 
 **Title:** DutchAuction
 
@@ -8979,7 +9268,7 @@ struct Auction {
 
 # DynamicFeeOrdering
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/libraries/DynamicFeeOrdering.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/libraries/DynamicFeeOrdering.sol)
 
 **Title:** Dynamic fee ordering on pool-liquidity fills
 
@@ -9127,7 +9416,7 @@ event PoolPriceObserved(
 
 # EligiblePrice
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/libraries/EligiblePrice.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/libraries/EligiblePrice.sol)
 
 Exact-price summaries on a priority-key radix tree.
 
@@ -9306,7 +9595,7 @@ struct Ratio {
 
 # IncomingMatching
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/libraries/IncomingMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/libraries/IncomingMatching.sol)
 
 Fund a crossing arrival, match it in memory, then index only its remainder.
 
@@ -9694,7 +9983,7 @@ function _reduce(
 
 # MultiAsset
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/libraries/MultiAsset.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/libraries/MultiAsset.sol)
 
 **Title:** MultiAsset
 
@@ -10057,7 +10346,7 @@ struct PoolConfig {
 
 # OrderSignatures
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/libraries/OrderSignatures.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/libraries/OrderSignatures.sol)
 
 **Title:** OrderSignatures
 
@@ -10312,7 +10601,7 @@ function hashCancel(
 
 # PriorityFeeUpdates
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/libraries/PriorityFeeUpdates.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/libraries/PriorityFeeUpdates.sol)
 
 Funded priority amendments, linked separately to keep the hook within EIP-170.
 
@@ -10367,7 +10656,7 @@ event AsyncOrderPriorityFeeUpdated(
 
 # RadixPriceTree
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/libraries/RadixPriceTree.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/libraries/RadixPriceTree.sol)
 
 Patricia radix index for uint128 price levels. Inserts and removals
 traverse at most 128 branch bits; each distinct price creates one
@@ -10583,7 +10872,7 @@ struct Tree {
 
 # TickBitmap
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/libraries/TickBitmap.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/libraries/TickBitmap.sol)
 
 Three-level occupancy bitmap for the bounded tick-key domain.
 
@@ -10717,7 +11006,7 @@ struct Tree {
 
 # TickPrice
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/libraries/TickPrice.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/libraries/TickPrice.sol)
 
 Book levels on Uniswap v4 ticks: an order sits at the floor tick (spacing 1, 0.01% steps)
 of its exact currency1/currency0 limit. Levels are a fixed relative width at any price and
@@ -10826,7 +11115,7 @@ function floorTick(uint256 num, uint256 den) internal pure returns (int24);
 
 # TokenTransfers
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/libraries/TokenTransfers.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/libraries/TokenTransfers.sol)
 
 Require full ERC-20 delivery without charging extra to the sender; token-reported success is insufficient.
 
@@ -10995,7 +11284,7 @@ struct Balances {
 
 # AsyncSwapFlashFiller
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/periphery/AsyncSwapFlashFiller.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/periphery/AsyncSwapFlashFiller.sol)
 
 **Inherits:** [IAsyncSwapFlashFiller](/reference/src/interfaces/IAsyncSwapFlashFiller)
 
@@ -11208,7 +11497,7 @@ error NotOwner();
 
 # AsyncOrderLibrary
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/types/AsyncOrder.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/types/AsyncOrder.sol)
 
 **Title:** AsyncOrderLibrary
 
@@ -11250,7 +11539,7 @@ function orderId(AsyncOrder calldata order) internal view returns (bytes32);
 
 # AsyncOrder
 
-[Git Source](https://github.com/asyncswap/contracts/blob/222fae49c5de7c263ff5988b7067d8576a696faa/src/types/AsyncOrder.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/types/AsyncOrder.sol)
 
 Represents an async order for a swap in the Uniswap V4 pool.
 

@@ -9,6 +9,10 @@ src/pages/audit/
 src/pages/security/
 src/pages/deployments.md
 src/pages/governance.md
+src/pages/trade.md
+src/pages/fill.md
+src/pages/liquidity.md
+src/pages/integrate.md
 src/pages/reference/src/
 public/assets/
 public/deployments.json

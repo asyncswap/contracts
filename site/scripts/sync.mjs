@@ -17,7 +17,13 @@ const blob = 'https://github.com/asyncswap/contracts/blob/main/'
 // Repository file -> site route, for every page the site publishes.
 const routes = {
   'README.md': '/',
+  'docs/trade.md': '/trade',
+  'docs/fill.md': '/fill',
+  'docs/liquidity.md': '/liquidity',
+  'docs/integrate.md': '/integrate',
   'docs/protocol.md': '/protocol/overview',
+  'docs/v4-accounting.md': '/protocol/v4-accounting',
+  'docs/build-and-deploy.md': '/protocol/build-and-deploy',
   'docs/order-lifecycle.md': '/protocol/order-lifecycle',
   'docs/flash-fills.md': '/protocol/flash-fills',
   'docs/dutch-auction.md': '/protocol/dutch-auction',
@@ -34,14 +40,20 @@ const routes = {
 
 // One-line summaries for the generated guides: vocs reads them from frontmatter into llms.txt.
 const descriptions = {
-  '/protocol/overview': 'Entry point: contracts, custody, fees, authorization, module and library layout of the Async Swap hook, in diagrams.',
+  '/trade': 'Place, reprice and cancel a limit order, collect tokens or claims, fees and priority bids, in plain words with the Router calls.',
+  '/fill': 'Fill orders with your own tokens or with a flash fill, Dutch auctions, matchBook, pool-liquidity fills and the MEV tax.',
+  '/liquidity': 'Open an Async Swap pool, add liquidity, and what LPs earn from pool fills and backrun fees.',
+  '/integrate': 'Addresses, read calls, Router actions, signed actions, the events that rebuild the book, and common integration mistakes.',
+  '/protocol/overview': 'How it works, for auditors: components, where funds live, placing an order and authorization, in diagrams.',
+  '/protocol/v4-accounting': 'How the hook uses Uniswap v4 custom and flash accounting, custody in ERC-6909 claims, hook permissions and the matching engine.',
+  '/protocol/build-and-deploy': 'Linked libraries, the deploy script, verification, module layout and deployment shape.',
   '/protocol/order-lifecycle': 'How an order is placed, matched, filled, repriced and cancelled, how priority bids are paid, and how to cancel and withdraw claims in one Router.multicall.',
   '/protocol/flash-fills': 'Flash fills with no inventory: fillOrderWithCallback, nested fillOrderInCallback, the per-fill MEV tax paid in flash-accounting style, and pools without the numeraire.',
-  '/protocol/dutch-auction': 'Dutch auction orders: a minimum output that falls to a floor over blocks, stepAuction, and how each fill path sees the price.',
+  '/protocol/dutch-auction': 'Dutch auction orders: a premium above the floor that flash fillers pay, falling to zero over blocks with no keeper, and how each fill path sees it.',
   '/protocol/contract-call-sequences': 'Step-by-step contract calls for opening pools and placing, matching, filling, cancelling (alone or batched) and redeeming orders.',
   '/protocol/price-key-crossing': 'How limit prices map to price keys and when two orders cross.',
   '/protocol/dynamic-fee-ordering': 'How Async Swap captures backrun MEV with a dynamic fee on pool fills that move the price back, split between LPs and the protocol.',
-  '/deployments': 'Contract addresses and faucets for the three testnets (Unichain Sepolia, Robinhood Chain testnet, Elysium testnet); no mainnet yet. Also at /deployments.json.',
+  '/deployments': 'Contract addresses and faucets for the testnets (Unichain Sepolia, Robinhood Chain testnet); no mainnet yet. Also at /deployments.json.',
   '/governance': 'The ASWAP governance token: one address on Base, Ethereum, Optimism and Unichain, fixed 1B supply, bridging routes, delegation and voting, permits and migration from the previous token.',
   '/security/safe-harbor': 'SEAL Whitehat Safe Harbor: scope, bounty terms, on-chain registration and how whitehats rescue funds during an active exploit.',
   '/audit/scope': 'Audit scope: frozen commit, files in scope, trust assumptions, known issues and the status of every previous finding.',

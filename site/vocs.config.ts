@@ -23,7 +23,8 @@ export default defineConfig({
     ],
   },
   topNav: [
-    { text: 'Protocol', link: '/protocol/overview' },
+    { text: 'Guides', link: '/trade' },
+    { text: 'How it works', link: '/protocol/overview' },
     { text: 'Contracts', link: '/reference' },
     { text: 'Deployments', link: '/deployments' },
     { text: 'Governance', link: '/governance' },
@@ -33,17 +34,29 @@ export default defineConfig({
   sidebar: [
     { text: 'Introduction', link: '/' },
     {
-      text: 'Protocol',
+      text: 'Guides',
+      items: [
+        { text: 'Trade', link: '/trade' },
+        { text: 'Fill and keep', link: '/fill' },
+        { text: 'Provide liquidity', link: '/liquidity' },
+        { text: 'Integrate', link: '/integrate' },
+      ],
+    },
+    {
+      text: 'How it works',
+      collapsed: true,
       items: [
         { text: 'Overview', link: '/protocol/overview' },
+        { text: 'Built on v4 accounting', link: '/protocol/v4-accounting' },
         { text: 'Order lifecycle and priority bids', link: '/protocol/order-lifecycle' },
-        { text: 'Flash fills and non-numeraire pools', link: '/protocol/flash-fills' },
-        { text: 'Dutch auction orders', link: '/protocol/dutch-auction' },
-        { text: 'Signed price changes', link: '/protocol/repricing-signatures' },
-        { text: 'Priority fee top-ups', link: '/protocol/priority-fee-top-ups' },
         { text: 'Contract call sequences', link: '/protocol/contract-call-sequences' },
         { text: 'Price keys and crossing', link: '/protocol/price-key-crossing' },
         { text: 'Dynamic fee ordering', link: '/protocol/dynamic-fee-ordering' },
+        { text: 'Flash fills and non-numeraire pools', link: '/protocol/flash-fills' },
+        { text: 'Dutch auction orders', link: '/protocol/dutch-auction' },
+        { text: 'Priority fee top-ups', link: '/protocol/priority-fee-top-ups' },
+        { text: 'Signed price changes', link: '/protocol/repricing-signatures' },
+        { text: 'Build and deploy', link: '/protocol/build-and-deploy' },
       ],
     },
     { text: 'Deployments', link: '/deployments' },
@@ -57,6 +70,7 @@ export default defineConfig({
     },
     {
       text: 'Contract reference',
+      collapsed: true,
       items: [{ text: 'Overview', link: '/reference' }, ...referenceSidebar],
     },
   ],

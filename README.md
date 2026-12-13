@@ -29,7 +29,7 @@ Orders are good till cancelled: there is no expiry.
 For auditors and protocol engineers:
 
 - [Built on Uniswap v4 accounting](docs/v4-accounting.md): custom and flash accounting, custody, hook permissions, the matching engine.
-- [Protocol overview](docs/protocol.md): components, where funds live, authorization, module layout.
+- [How it works](docs/protocol.md): components, where funds live, placing an order, authorization.
 - [Order lifecycle and priority bids](docs/order-lifecycle.md), [Contract call sequences](docs/contract-call-sequences.md), [Price keys and crossing](docs/price-key-crossing.md).
 - [Dynamic fee ordering](docs/dynamic-fee-ordering.md), [Flash fills](docs/flash-fills.md), [Dutch auctions](docs/dutch-auction.md), [Priority-fee top-ups](docs/priority-fee-top-ups.md), [Signed price changes](docs/repricing-signatures.md).
 - [Large-swap research series](https://x.com/asyncswap/article/2120701882377060839).

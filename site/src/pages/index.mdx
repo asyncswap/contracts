@@ -1,55 +1,44 @@
 ---
-title: Async Swap, an MEV-capturing on-chain order book DEX on Uniswap v4
-description: An MEV-capturing DEX built as a Uniswap v4 hook. An on-chain order book and matching engine for USDC limit orders, where priority bids auction ordering to the protocol and a dynamic fee returns backrun profit to LPs.
+title: Async Swap, a limit-order book inside Uniswap v4
+description: A limit-order book inside Uniswap v4. Name your price, and your order rests until it fills, with no slippage from size. Backrun profit goes to LPs, not searchers.
 ---
 
 ![Async Swap](/assets/async-swap-banner.png)
 
 # Async Swap
 
-Async Swap is an MEV-capturing DEX: an on-chain order book and matching engine built as a Uniswap
-v4 hook. Value that searchers usually take from ordering and backruns goes to the protocol and LPs
-instead. Traders set a
-limit price for assets paired with USDC. Orders match with other traders or with the pool's active
-liquidity, and anyone can permissionlessly fill a resting order.
+Async Swap is a limit-order book inside Uniswap v4. You name the price you want, and your order waits on the book until someone meets it or you cancel it. Size does not move your price: a large order fills against other orders at their prices, in pieces if needed, instead of sliding down a curve.
 
-- **Price, then bid, then time.** Book matching ranks orders by price. Among orders at the same
-  price, a higher escrowed USDC priority bid goes first, and earlier orders break equal bids.
-- **Ordering MEV is auctioned, not extracted.** Priority bids are paid in USDC to the protocol's
-  FeeVault, so jumping the queue at a price costs the bidder, not other traders.
-- **Backruns pay LPs.** Each pool's first fill in a 2-block window records the price before it. A
-  later fill in that window that moves the same pool's price back toward it pays a dynamic fee of
-  about half the backrun's profit, split between LPs and the protocol. Other pools are unaffected.
-  See [dynamic fee ordering](/protocol/dynamic-fee-ordering).
-- **Orders rest until they execute.** Unfilled amounts stay open for later matching, a pool fill,
-  a filler, repricing or cancellation.
-- **No swap touches the curve directly.** Every swap becomes an order. The only AMM swaps are the
-  ones the hook makes to fill a resting order from pool liquidity, and those pay active LPs
-  0.02% and the protocol 0.01%. Book matches and filler fills take 0.02% of what each side receives.
-- **Proceeds you can always claim.** A book match credits both sides as PoolManager claims, which
-  you redeem to any address through `TokenClaims` (ERC-20) or `NativeClaims` (ETH), or to your own
-  wallet through `Router.withdrawClaims`. A recipient a token refuses cannot block matching.
-- **Rules the owner cannot change.** Anyone can open a USDC pool on the hook. The minimum order, the
-  $0.10 priority-bid cap and the 0.0001-token asset floor are fixed when the hook is deployed; the
-  owner can only collect fees, sweep stranded balances and transfer ownership.
-- **Batch your actions.** `Router.multicall` cancels several orders and withdraws claims in one
-  atomic transaction, with no extra approvals.
+Every pool pairs a token with a dollar stablecoin, so every price on the book is a dollar price. Funds stay in the Uniswap v4 PoolManager the whole time, and every order is public on-chain.
 
-## Where to start
+## How it works
 
-| If you want to | Read |
+1. **You place an order.** Say how much you sell and the least you will accept. The hook holds your funds and puts the order on the book.
+2. **It matches right away if it can.** If someone is already offering your price or better, the two orders trade at the resting order's price.
+3. **Whatever is left waits.** It fills later when a new order crosses it, when the pool's own liquidity beats the book, or when any filler pays your price. Until then you can reprice it or cancel it for a full refund.
+
+Orders are good till cancelled: there is no expiry.
+
+## Start here
+
+| I want to… | Read |
 | --- | --- |
-| Understand the contracts, custody and fees | [Protocol overview](/protocol/overview) |
-| Follow an order from placement to settlement, and how priority bids are paid | [Order lifecycle and priority bids](/protocol/order-lifecycle) |
-| See every call, callback and withdrawal step | [Contract call sequences](/protocol/contract-call-sequences) |
-| See how backrun MEV is captured for LPs | [Dynamic fee ordering](/protocol/dynamic-fee-ordering) |
-| Check how prices are compared and rounded | [Price keys and crossing](/protocol/price-key-crossing) |
-| Review the audit scope, known issues and previous findings | [Audit scope](/audit/scope) |
-| Look up a contract, function or event | [Contract reference](/reference) |
+| Place, reprice or cancel an order | [Trade](/trade) |
+| Fill orders or keep the book moving | [Fill and keep](/fill) |
+| Open a pool or provide liquidity | [Provide liquidity](/liquidity) |
+| Build an app, bot or agent on it | [Integrate](/integrate) |
+| Find contract addresses | [Deployments](/deployments) |
+
+## How it works, in depth
+
+For auditors and protocol engineers:
+
+- [Built on Uniswap v4 accounting](/protocol/v4-accounting): custom and flash accounting, custody, hook permissions, the matching engine.
+- [How it works](/protocol/overview): components, where funds live, placing an order, authorization.
+- [Order lifecycle and priority bids](/protocol/order-lifecycle), [Contract call sequences](/protocol/contract-call-sequences), [Price keys and crossing](/protocol/price-key-crossing).
+- [Dynamic fee ordering](/protocol/dynamic-fee-ordering), [Flash fills](/protocol/flash-fills), [Dutch auctions](/protocol/dutch-auction), [Priority-fee top-ups](/protocol/priority-fee-top-ups), [Signed price changes](/protocol/repricing-signatures).
+- [Audit scope](/audit/scope) and the [contract reference](/reference), generated from the NatSpec in `src/`.
 
 ## Status
 
-The contracts are on [`asyncswap/contracts`](https://github.com/asyncswap/contracts) `main`. Every
-finding of the previous reviews is fixed or acknowledged; see the
-[audit scope](/audit/scope). These docs rebuild from that repository on every change to its
-sources, guides or audit notes.
+The contracts are on [`asyncswap/contracts`](https://github.com/asyncswap/contracts) `main`, and these docs rebuild from it on every change. Every finding of the previous reviews is fixed or acknowledged; see the [audit scope](/audit/scope).

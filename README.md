@@ -2,7 +2,7 @@
 
 # Async Swap
 
-Async Swap is a limit-order book inside Uniswap v4. You name the price you want, and your order waits on the book until someone meets it or you cancel it. Size does not move your price: a large order fills against other orders at their prices, in pieces if needed, instead of sliding down a curve.
+Async Swap is a Uniswap v4 hook that adds a limit-order book to the pool. Every swap becomes an order with a limit price. It fills against resting orders or the pool's own liquidity, whichever is better, and any remainder rests at its limit until it fills or is cancelled.
 
 Every pool pairs a token with a dollar stablecoin, so every price on the book is a dollar price. Funds stay in the Uniswap v4 PoolManager the whole time, and every order is public on-chain.
 

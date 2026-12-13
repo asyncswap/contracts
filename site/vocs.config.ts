@@ -5,7 +5,7 @@ import { sidebar as referenceSidebar } from './src/generated/reference-sidebar.t
 export default defineConfig({
   title: 'Async Swap',
   description:
-    'A limit-order book inside Uniswap v4: name your price, and your order rests until it fills, with no slippage from size. Backrun profit goes to LPs, not searchers.',
+    'A Uniswap v4 hook that adds a limit-order book to the pool. Swaps become limit orders that fill against the book or the pool\'s liquidity, whichever is better.',
   // vocs emits <base href={baseUrl}>, so it is set only for the published build (the docs workflow);
   // left unset, local `dev`/`preview` load everything from localhost.
   baseUrl: process.env.DOCS_BASE_URL,

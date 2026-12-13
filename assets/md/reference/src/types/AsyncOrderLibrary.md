@@ -1,6 +1,6 @@
 # AsyncOrderLibrary
 
-[Git Source](https://github.com/asyncswap/contracts/blob/80c597e9302383400b5141a57e271046ecb2597d/src/types/AsyncOrder.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/20c51d630ace6ebb8c01829130a35875111da78f/src/types/AsyncOrder.sol)
 
 **Title:** AsyncOrderLibrary
 

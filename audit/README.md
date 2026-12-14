@@ -1,6 +1,6 @@
 # Audit
 
-- [AUDIT_SCOPE.md](AUDIT_SCOPE.md): the audit scope, frozen at `15609717090757d17a71119072dbe3a6999a3195` (#114). It
+- [AUDIT_SCOPE.md](AUDIT_SCOPE.md): the audit scope, frozen at `5d50df56896240ab798e1b60e2a0315b000a3b18` (#133). It
   lists the known issues and the status of every previous finding. It is a review specification, not audit approval.
   When the code is re-frozen, update this file; earlier versions are in git history.
 

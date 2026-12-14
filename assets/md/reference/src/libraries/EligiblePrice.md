@@ -1,6 +1,6 @@
 # EligiblePrice
 
-[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/EligiblePrice.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/libraries/EligiblePrice.sol)
 
 The orders of one price level: a radix tree on queue rank (highest bid first, then earliest) whose
 branches also summarize the most permissive exact limit below them.

@@ -97,12 +97,15 @@ script script/00_DeployMatchingLibrary.s.sol "${matching_links[@]}"
 script script/00_DeployIncomingMatching.s.sol "${incoming_links[@]}"
 
 echo "Deploying the hook and Router (mining the hook salt)..."
-DEPLOY_NUMERAIRE_ADDRESS="$USDC" script script/01_DeployHook.s.sol --ffi \
+DEPLOY_MEV_TAX_GAS="${DEPLOY_MEV_TAX_GAS:-0}" DEPLOY_NUMERAIRE_ADDRESS="$USDC" script script/01_DeployHook.s.sol --ffi \
   --libraries "src/libraries/AsyncMatching.sol:AsyncMatching:$lib_addr" "${matching_links[@]}" --libraries "$topup_flag" --libraries "$incoming_flag"
 registry="$ROOT/deployments/31337/31337.json"
 HOOK="$(jq -r '.contracts.AsyncSwap.address' "$registry")"
 ROUTER="$(jq -r '.contracts.Router.address' "$registry")"
 POOL_MANAGER="$(jq -r '.contracts.PoolManager.address' "$registry")"
+
+TOKEN_CLAIMS="$(create src/TokenClaims.sol:TokenClaims "$POOL_MANAGER")"
+[[ -n "$TOKEN_CLAIMS" ]] || { echo "TokenClaims deployment failed." >&2; exit 1; }
 
 # Tick for START_PRICE USDC per asset; v4 prices currency1 in currency0, in base units.
 INIT_TICK="$(python3 - "$USDC" "$ASSET" "$START_PRICE" <<'PY'
@@ -125,10 +128,14 @@ HOOK=$HOOK
 ROUTER=$ROUTER
 USDC=$USDC
 ASSET=$ASSET
+TOKEN_CLAIMS=$TOKEN_CLAIMS
 EOF
 cat >"$STATE/app.env" <<EOF
 VITE_ASYNCSWAP_HOOK_31337=$HOOK
 VITE_ASYNCSWAP_ROUTER_31337=$ROUTER
+VITE_ASYNCSWAP_WITHDRAWAL_ROUTER_31337=$ROUTER
+VITE_ASYNCSWAP_POOL_MANAGER_31337=$POOL_MANAGER
+VITE_ASYNCSWAP_TOKEN_CLAIMS_31337=$TOKEN_CLAIMS
 EOF
 cat <<EOF
 
@@ -136,6 +143,7 @@ Local stack is up on $RPC (chain 31337).
   PoolManager  $POOL_MANAGER
   AsyncSwap    $HOOK
   Router       $ROUTER
+  TokenClaims  $TOKEN_CLAIMS
   USDC         $USDC
   tETH         $ASSET
 App env (also in .local/app.env):

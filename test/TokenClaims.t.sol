@@ -248,7 +248,7 @@ contract TokenClaimsTest is SetupHook {
         claims.redeem(hc, address(recipient), CREDITED);
         vm.stopPrank();
         assertTrue(recipient.blocked(), "nested redeem was attempted and failed");
-        assertEq(recipient.reentryError(), TokenClaims.ReentrantRedemption.selector);
+        assertEq(recipient.reentryError(), TokenClaims.ReentrantCall.selector);
         assertEq(hooked.balanceOf(address(recipient)), CREDITED);
         assertEq(manager.balanceOf(alice, hc.toId()), 0);
     }

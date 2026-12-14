@@ -8,7 +8,8 @@ import {RadixPriceTree} from "@async-swap/libraries/RadixPriceTree.sol";
 ///         `RadixPriceTree._freeNode(id)` is observed through the real `remove` of the root leaf: with
 ///         `leaves[price] = root = id`, `remove(price)` clears `leaves[price]`, sets `root := 0` and calls
 ///         `_freeNode(id)` once (the same accessor wrappers `freeNode_run_wrapped` describes). Free list,
-///         counter and the node's fields are fuzzed.
+///         counter and the node's fields are fuzzed. Released ids are linked through `Node.parent`, so
+///         freeing a node overwrites that field with the previous newest id and keeps the rest.
 contract AsyncSwapFreeNodeFormalTest is FormalRefA {
     RadixPriceTreeHarness h;
 
@@ -26,21 +27,23 @@ contract AsyncSwapFreeNodeFormalTest is FormalRefA {
         uint32[] memory free,
         uint32 next,
         uint128 otherPrice
-    ) internal returns (uint32 other) {
-        h.setNode(id, n);
-        h.setRoot(id);
-        h.setLeaf(price, id);
-        h.setFreeIds(free);
-        h.setNextNodeId(next);
+    ) internal returns (uint32 other, uint32[] memory valid) {
         unchecked {
             other = id + 1;
         }
+        valid = _validFree(free, id, other);
+        h.setNode(id, n);
+        h.setRoot(id);
+        h.setLeaf(price, id);
+        h.setFreeIds(valid);
+        h.setNextNodeId(next);
         h.setNode(other, unrelated);
         h.setLeaf(otherPrice, 5);
     }
 
     function _assertFreed(uint32 id, uint32[] memory free, RadixPriceTree.Node memory n) internal view {
-        assertEq(abi.encode(h.node(id)), abi.encode(n), "unreachable node retained");
+        n.parent = _last(free);
+        assertEq(abi.encode(h.node(id)), abi.encode(n), "linked to the previous free id, rest retained");
         uint32[] memory got = h.freeIds();
         assertEq(got.length, free.length + 1, "one id pushed");
         for (uint256 i; i < free.length; ++i) {
@@ -58,13 +61,13 @@ contract AsyncSwapFreeNodeFormalTest is FormalRefA {
         uint128 otherPrice
     ) internal {
         vm.assume(id != 0 && price != otherPrice);
-        _setUp(id, n, price, free, next, otherPrice);
+        (, uint32[] memory valid) = _setUp(id, n, price, free, next, otherPrice);
         h.remove(price);
-        _assertFreed(id, free, n);
+        _assertFreed(id, valid, n);
     }
 
     /// @notice formal/Refinement/Swarm/AsyncSwapFreeNode.lean:33 — succeeds and writes back the tree with
-    ///         nodes[id] retained and id appended to freeIds.
+    ///         nodes[id] linked to the previous free id, otherwise retained, and id appended to freeIds.
     function testFuzz_freeNode_run(
         uint32 id,
         RadixPriceTree.Node memory n,
@@ -99,7 +102,7 @@ contract AsyncSwapFreeNodeFormalTest is FormalRefA {
         assertTrue(ok);
     }
 
-    /// @notice formal/Refinement/Swarm/AsyncSwapFreeNode.lean:64 — after _freeNode(id): nodes[id] unchanged,
+    /// @notice formal/Refinement/Swarm/AsyncSwapFreeNode.lean:64 — after _freeNode(id): nodes[id] unchanged but for its link,
     ///         other nodes, nextNodeId and leaves unchanged, freeIds extended by id (root := 0 is remove's
     ///         own write).
     function testFuzz_freeNode_footprint(
@@ -111,9 +114,9 @@ contract AsyncSwapFreeNodeFormalTest is FormalRefA {
         uint128 otherPrice
     ) public {
         vm.assume(id != 0 && price != otherPrice);
-        uint32 other = _setUp(id, n, price, free, next, otherPrice);
+        (uint32 other, uint32[] memory valid) = _setUp(id, n, price, free, next, otherPrice);
         h.remove(price);
-        _assertFreed(id, free, n);
+        _assertFreed(id, valid, n);
         assertEq(abi.encode(h.node(other)), abi.encode(unrelated), "other node unchanged");
         assertEq(h.nextNodeId(), next, "nextNodeId unchanged");
         assertEq(h.leaf(otherPrice), 5, "other leaves unchanged");

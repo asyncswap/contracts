@@ -36,15 +36,16 @@ library PriorityFeeUpdates {
         }
 
         AsyncFiller.PriceLevel storage level = order.isBuy ? book.bidLevels[order.price] : book.askLevels[order.price];
+        uint128 rank = AsyncFiller._priorityKey(order.priorityFee, order.sequence);
         // Rekey only the inner queue: the price level and its order count have not changed.
-        EligiblePrice.remove(level.priorityOrders, level.exactBounds, order.priorityKey, order.isBuy);
-        delete level.priorityOrderIds[order.priorityKey];
+        EligiblePrice.remove(level.priorityOrders, level.exactBounds, rank, order.isBuy);
+        delete level.priorityOrderIds[rank];
         order.priorityFee = newFee;
         // A changed bid joins the back of its new fee tier; original maker age stays intact.
         order.sequence = ++book.nextSequence;
-        order.priorityKey = (uint128(newFee) << 64) | uint128(type(uint64).max - order.sequence);
-        level.priorityOrders.insert(order.priorityKey);
-        level.priorityOrderIds[order.priorityKey] = id;
+        rank = AsyncFiller._priorityKey(newFee, order.sequence);
+        level.priorityOrders.insert(rank);
+        level.priorityOrderIds[rank] = id;
         AsyncFiller.refreshExactPrice(self, book, id);
 
         // Minting consumes the Router's credit; PoolManager rejects an unlock with any unpaid debt.

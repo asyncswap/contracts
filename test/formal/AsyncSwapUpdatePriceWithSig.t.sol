@@ -234,8 +234,8 @@ contract AsyncSwapUpdatePriceWithSigFormalTest is HookUnlockBase {
         assertEq(_sequenceOf(poolId, id), seq + 1);
         assertEq(_nextSequence(poolId), seq + 1);
         bytes32[5] memory a = _orderWords(poolId, id);
-        assertEq(a[0], b[0], "owner");
-        assertEq(a[1], b[1], "amountIn");
+        assertEq(uint160(uint256(a[0])), uint160(uint256(b[0])), "owner");
+        assertEq(uint128(uint256(a[1])), uint128(uint256(b[1])), "amountIn");
         assertTrue(hook.nonceUsed(maker, nonce));
     }
 

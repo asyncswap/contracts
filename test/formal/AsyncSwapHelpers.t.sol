@@ -262,7 +262,7 @@ contract AsyncSwapHelpersFormalTest is HookHelpersCasesB {
         assertEq(r.left, set ? t.leaf(u) : t.leaf(v), "bit clear -> left");
     }
 
-    /// @notice formal/Refinement/Swarm/AsyncSwapHelpers.lean:324 — `_freeNode(id)` retains node id and pushes id onto freeIds, nothing else (observed through `remove`, which frees the leaf and, below the root, its branch).
+    /// @notice formal/Refinement/Swarm/AsyncSwapHelpers.lean:324 — `_freeNode(id)` links node id to the previous free id, keeps the rest of it and pushes id onto freeIds, nothing else (observed through `remove`, which frees the leaf and, below the root, its branch).
     function testFuzz_freeNode_run(uint128[5] memory prices, uint256 pick, bool churn) public {
         RadixTreeHarnessB t = new RadixTreeHarnessB();
         uint128[] memory live = new uint128[](5);
@@ -282,8 +282,10 @@ contract AsyncSwapHelpersFormalTest is HookHelpersCasesB {
         uint32 branchId = t.node(leafId).parent;
         uint32[] memory before = t.freeIds();
         uint32 nextBefore = t.nextNodeId();
-        bytes memory leafBefore = abi.encode(t.node(leafId));
-        bytes memory branchBefore = abi.encode(t.node(branchId));
+        // Each freed node links to the id freed before it: the branch first, then the leaf.
+        RadixPriceTree.Node[2] memory freed = [t.node(leafId), t.node(branchId)];
+        freed[1].parent = before.length == 0 ? 0 : before[before.length - 1];
+        freed[0].parent = atRoot ? freed[1].parent : branchId;
 
         t.remove(p);
 
@@ -293,10 +295,10 @@ contract AsyncSwapHelpersFormalTest is HookHelpersCasesB {
             assertEq(afterIds[i], before[i], "existing freeIds untouched");
         }
         assertEq(afterIds[afterIds.length - 1], leafId, "leaf id pushed");
-        assertEq(abi.encode(t.node(leafId)), leafBefore, "freed leaf retained");
+        assertEq(abi.encode(t.node(leafId)), abi.encode(freed[0]), "freed leaf linked, rest retained");
         if (!atRoot) {
             assertEq(afterIds[afterIds.length - 2], branchId, "branch id pushed");
-            assertEq(abi.encode(t.node(branchId)), branchBefore, "freed branch retained");
+            assertEq(abi.encode(t.node(branchId)), abi.encode(freed[1]), "freed branch linked, rest retained");
         }
         assertEq(t.nextNodeId(), nextBefore, "id counter untouched");
         for (uint256 i; i < n; ++i) {

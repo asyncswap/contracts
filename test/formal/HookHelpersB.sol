@@ -30,7 +30,14 @@ abstract contract HookHelpersCasesB is HookUnlockBase, LibHelpersCasesB {
     }
 
     function _priorityKeyOf(bytes32 id) internal view returns (uint128) {
-        return uint128(uint256(_loadHook(bytes32(_orderSlot(poolId, id) + 4))) >> 64);
+        uint256 w2 = uint256(_loadHook(bytes32(_orderSlot(poolId, id) + 2)));
+        uint128 rank = AsyncFiller._priorityKey(uint64(w2 >> 128), _sequenceOf(poolId, id));
+        // The rank is not stored on the order: check that the level's queue holds the order under it.
+        bool isBuy = (w2 >> 240) & 0xff != 0;
+        uint256 book = uint256(keccak256(abi.encode(poolId, PRICE_BOOKS_SLOT)));
+        uint256 level = uint256(keccak256(abi.encode(uint256(uint128(w2)), book + (isBuy ? 7 : 8))));
+        assertEq(_loadHook(keccak256(abi.encode(uint256(rank), level + 3))), id, "queued under its rank");
+        return rank;
     }
 
     /// @dev `_placeOrder` with a priority bid, through the Router (which pays the bid in the same unlock).

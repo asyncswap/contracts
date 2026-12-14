@@ -134,8 +134,11 @@ contract AsyncSwapSwapAgainstPoolFormalTest is HookUnlockBase {
     function testFuzz_swapAgainstPool_amountIn_lt(uint256 amountIn, bool zeroForOne, bool withLiquidity) public {
         (AsyncOrder memory o, bytes32 id) = _order(1 ether, 1, zeroForOne);
         if (withLiquidity) _addPoolLiquidity(1e24);
-        amountIn = bound(amountIn, 2 ** 127, type(uint256).max);
-        vm.store(address(hook), bytes32(_orderSlot(poolId, id) + 1), bytes32(amountIn));
+        amountIn = bound(amountIn, 2 ** 127, type(uint128).max);
+        // amountIn (low 128 bits), keeping the order's minimum of 1.
+        vm.store(address(hook), bytes32(_orderSlot(poolId, id) + 1), bytes32(amountIn | (uint256(1) << 128)));
+        (uint256 storedIn, uint256 storedMin) = hook.asyncOrderInfo(poolId, id);
+        assertTrue(storedIn == amountIn && storedMin == 1, "stored as intended");
         vm.expectRevert();
         _run(_selfFill(o, id));
     }
@@ -177,7 +180,7 @@ contract AsyncSwapSwapAgainstPoolFormalTest is HookUnlockBase {
         uint24 prevFee
     ) public {
         amountIn = bound(amountIn, 1, 1e30);
-        amountOutMin = bound(amountOutMin, 1, 2 ** 130);
+        amountOutMin = bound(amountOutMin, 1, type(uint128).max);
         prevFee = uint24(bound(prevFee, 0, 1_000_000));
         (AsyncOrder memory o, bytes32 id) = _order(amountIn, amountOutMin, zeroForOne);
         _addPoolLiquidity(1e24);

@@ -231,7 +231,7 @@ abstract contract HookUnlockBase is FormalBase, IUnlockCallback {
     }
 
     function _sequenceOf(PoolId pid, bytes32 id) internal view returns (uint64) {
-        return uint64(uint256(_loadHook(bytes32(_orderSlot(pid, id) + 3))) >> 144);
+        return uint64(uint256(_loadHook(bytes32(_orderSlot(pid, id)))) >> 160);
     }
 
     /// @dev `priceBooks[pid]` word 0: {nextSequence, openOrderCount}.

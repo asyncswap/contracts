@@ -10,6 +10,10 @@ import {Vm} from "forge-std/Vm.sol";
 import {PoolModifyLiquidityTest} from "v4-core/test/PoolModifyLiquidityTest.sol";
 import {ModifyLiquidityParams} from "v4-core/types/PoolOperation.sol";
 import {StateLibrary} from "v4-core/libraries/StateLibrary.sol";
+import {CustomRevert} from "v4-core/libraries/CustomRevert.sol";
+import {Hooks} from "v4-core/libraries/Hooks.sol";
+import {SafeCast} from "v4-core/libraries/SafeCast.sol";
+import {IHooks} from "v4-core/interfaces/IHooks.sol";
 import {TickMath} from "v4-core/libraries/TickMath.sol";
 import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
 import {SignedMath} from "@openzeppelin/contracts/utils/math/SignedMath.sol";
@@ -86,17 +90,49 @@ contract ExtremeLevelTest is PashovBase {
     }
 
     function test_dustAskAtTheEndKeyDoesNotBlockPoolBuys() public {
-        (, bytes32 askId) = _order(mallory, true, 1, 2 ** 130, 0);
+        (, bytes32 askId) = _order(mallory, true, 1, type(uint128).max, 0);
         (, bytes32 buyId) = _order(bob, false, 10 ether, 9 ether, 0);
         assertEq(hook.asyncOrder(poolId, buyId), 0, "the buy fills from the pool");
         assertEq(hook.asyncOrder(poolId, askId), 1, "the dust ask is untouched");
+        (,,, uint128 k,,,) = hook.orderBookOrder(poolId, askId);
+        assertTrue(k == 1 || k == 2 * uint128(uint24(TickMath.MAX_TICK)) + 1, "rests at an end key");
     }
 
     function test_dustBidAtTheEndKeyDoesNotBlockPoolSells() public {
-        (, bytes32 bidId) = _order(mallory, false, 1, 2 ** 130, 0);
+        (, bytes32 bidId) = _order(mallory, false, 1, type(uint128).max, 0);
         (, bytes32 sellId) = _order(bob, true, 10 ether, 9 ether, 0);
         assertEq(hook.asyncOrder(poolId, sellId), 0, "the sell fills from the pool");
         assertEq(hook.asyncOrder(poolId, bidId), 1, "the dust bid is untouched");
+        (,,, uint128 k,,,) = hook.orderBookOrder(poolId, bidId);
+        assertTrue(k == 1 || k == 2 * uint128(uint24(TickMath.MAX_TICK)) + 1, "rests at an end key");
+    }
+}
+
+/// Order amounts are stored in 128 bits: the hook rejects a larger one instead of truncating it.
+contract OversizedAmountTest is PashovBase {
+    function place(bool sell, uint256 amountOutMin) external {
+        _order(mallory, sell, 1 ether, amountOutMin, 0);
+    }
+
+    function testFuzz_minimumOver128BitsIsRejected(bool sell, uint256 amountOutMin) public {
+        amountOutMin = bound(amountOutMin, uint256(type(uint128).max) + 1, type(uint256).max);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                CustomRevert.WrappedError.selector,
+                address(hook),
+                IHooks.beforeSwap.selector,
+                abi.encodeWithSelector(SafeCast.SafeCastOverflow.selector),
+                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+            )
+        );
+        this.place(sell, amountOutMin);
+    }
+
+    function testFuzz_largestMinimumIsStoredExactly(bool sell) public {
+        (, bytes32 id) = _order(mallory, sell, 1 ether, type(uint128).max, 0);
+        (uint256 amountIn, uint256 amountOutMin) = hook.asyncOrderInfo(poolId, id);
+        assertEq(amountIn, 1 ether);
+        assertEq(amountOutMin, type(uint128).max);
     }
 }
 

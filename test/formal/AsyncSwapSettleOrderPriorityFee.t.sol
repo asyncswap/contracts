@@ -23,7 +23,7 @@ contract SettleOrderPriorityFeeHarness {
     function setOrder(bytes32 id, address owner, uint256 amountIn, uint64 priorityFee, bool) external {
         AsyncFiller.OrderInfo storage o = state.orders[id];
         o.owner = owner;
-        o.amountIn = amountIn;
+        o.amountIn = uint128(amountIn);
         o.priorityFee = priorityFee;
     }
 

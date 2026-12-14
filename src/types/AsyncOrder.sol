@@ -2,6 +2,7 @@
 pragma solidity 0.8.26;
 
 import {AsyncFiller} from "@async-swap/libraries/AsyncFiller.sol";
+import {PoolId} from "v4-core/types/PoolId.sol";
 import {PoolIdLibrary, PoolKey} from "v4-core/types/PoolKey.sol";
 
 using AsyncFiller for AsyncOrder global;
@@ -50,7 +51,20 @@ library AsyncOrderLibrary {
     ///         - `salt` is contract-assigned at create time and stored off-chain (in the event
     ///           log) so the maker can pass it back when calling cancel / updatePrice / fill.
     ///         `view` (not `pure`) because `block.chainid` reads EVM context.
-    function orderId(AsyncOrder calldata order) internal view returns (bytes32) {
-        return keccak256(abi.encode(block.chainid, order.key.toId(), order.owner, order.zeroForOne, order.salt));
+    function orderId(AsyncOrder calldata order) internal view returns (bytes32 id) {
+        id = hashId(PoolId.unwrap(order.key.toId()), order.owner, order.zeroForOne, order.salt);
+    }
+
+    /// @dev keccak256(abi.encode(block.chainid, poolId, owner, zeroForOne, salt)) without allocating memory.
+    function hashId(bytes32 poolId, address owner, bool zeroForOne, bytes32 salt) internal view returns (bytes32 id) {
+        assembly ("memory-safe") {
+            let p := mload(0x40)
+            mstore(p, chainid())
+            mstore(add(p, 0x20), poolId)
+            mstore(add(p, 0x40), shr(96, shl(96, owner)))
+            mstore(add(p, 0x60), iszero(iszero(zeroForOne)))
+            mstore(add(p, 0x80), salt)
+            id := keccak256(p, 0xa0)
+        }
     }
 }

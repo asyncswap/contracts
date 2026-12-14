@@ -170,11 +170,9 @@ contract AsyncSwapMatchAmountsFormalTest is FormalMatchD {
 
     /// @dev Crossed pair with strictly ordered keys (bid > ask), so `_crosses` returns without
     ///      arithmetic and `_matchPair` → `_matchAmounts` runs; then the stored amounts are replaced.
-    ///      With `small`, both `amountIn`s are below 2^128 so their product fits one word.
-    ///      Returns the revert data `_matchAmounts` must produce: the first `mulDiv` divides
-    ///      `sell.amountIn * buy.amountIn` by zero, so panic 0x12 when that product fits 256 bits and
-    ///      `MathOverflowedMulDiv` otherwise.
-    function _zeroRestingMin(uint256[6] memory s, bool rb, uint256 sellIn, uint256 buyIn, bool small)
+    ///      Returns the revert data `_matchAmounts` must produce: it divides `sell.amountIn * buy.amountIn`
+    ///      by zero, and 128-bit amounts keep that product within 256 bits, so always panic 0x12.
+    function _zeroRestingMin(uint256[6] memory s, bool rb, uint256 sellIn, uint256 buyIn)
         internal
         returns (Case memory c, bool reached, bytes memory err)
     {
@@ -182,34 +180,23 @@ contract AsyncSwapMatchAmountsFormalTest is FormalMatchD {
         AsyncFiller.OrderInfo memory b = _info(c.pid, c.buyId);
         AsyncFiller.OrderInfo memory sl = _info(c.pid, c.sellId);
         if (b.price <= sl.price) return (c, false, err);
-        uint256 maxIn = small ? type(uint128).max : type(uint256).max;
-        sellIn = bound(sellIn, 1, maxIn);
-        buyIn = bound(buyIn, 1, maxIn);
-        _storeWord(c.pid, c.sellId, 1, sellIn);
-        _storeWord(c.pid, c.buyId, 1, buyIn);
-        _storeWord(c.pid, rb ? c.buyId : c.sellId, 2, 0);
-        (uint256 hi,) = _mul512(sellIn, buyIn);
-        err = hi == 0
-            ? abi.encodeWithSignature("Panic(uint256)", 0x12)
-            : abi.encodeWithSelector(Math.MathOverflowedMulDiv.selector);
+        _storeAmounts(c.pid, c.sellId, bound(sellIn, 1, type(uint128).max), rb ? sl.amountOutMin : 0);
+        _storeAmounts(c.pid, c.buyId, bound(buyIn, 1, type(uint128).max), rb ? 0 : b.amountOutMin);
+        err = stdError.divisionError;
         reached = true;
     }
 
-    /// @notice formal/Refinement/Swarm/AsyncSwapMatchAmounts.lean:206 — with the buyer resting and `buy.amountOutMin = 0`, `_matchAmounts` reverts with panic 0x12 when `sell.amountIn * buy.amountIn < 2^256` and with `MathOverflowedMulDiv` otherwise.
-    function testFuzz_matchAmounts_reverts_restingBuy(uint256[6] memory s, uint256 sellIn, uint256 buyIn, bool small)
-        public
-    {
-        (Case memory c, bool reached, bytes memory err) = _zeroRestingMin(s, true, sellIn, buyIn, small);
+    /// @notice formal/Refinement/Swarm/AsyncSwapMatchAmounts.lean:206 — with the buyer resting and `buy.amountOutMin = 0`, `_matchAmounts` reverts with panic 0x12 (128-bit amounts: the product always fits).
+    function testFuzz_matchAmounts_reverts_restingBuy(uint256[6] memory s, uint256 sellIn, uint256 buyIn) public {
+        (Case memory c, bool reached, bytes memory err) = _zeroRestingMin(s, true, sellIn, buyIn);
         if (!reached) return;
         vm.expectRevert(err);
         _run(_matchCalls(c.k));
     }
 
-    /// @notice formal/Refinement/Swarm/AsyncSwapMatchAmounts.lean:217 — with the seller resting and `sell.amountOutMin = 0`, `_matchAmounts` reverts with panic 0x12 when `buy.amountIn * sell.amountIn < 2^256` and with `MathOverflowedMulDiv` otherwise.
-    function testFuzz_matchAmounts_reverts_restingSell(uint256[6] memory s, uint256 sellIn, uint256 buyIn, bool small)
-        public
-    {
-        (Case memory c, bool reached, bytes memory err) = _zeroRestingMin(s, false, sellIn, buyIn, small);
+    /// @notice formal/Refinement/Swarm/AsyncSwapMatchAmounts.lean:217 — with the seller resting and `sell.amountOutMin = 0`, `_matchAmounts` reverts with panic 0x12 (128-bit amounts: the product always fits).
+    function testFuzz_matchAmounts_reverts_restingSell(uint256[6] memory s, uint256 sellIn, uint256 buyIn) public {
+        (Case memory c, bool reached, bytes memory err) = _zeroRestingMin(s, false, sellIn, buyIn);
         if (!reached) return;
         vm.expectRevert(err);
         _run(_matchCalls(c.k));

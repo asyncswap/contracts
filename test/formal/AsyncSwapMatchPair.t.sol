@@ -5,7 +5,6 @@ import {IERC6909Claims} from "v4-core/interfaces/external/IERC6909Claims.sol";
 import {FormalMatchD} from "./FormalMatchD.sol";
 import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
 import {stdError} from "forge-std/StdError.sol";
-import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /// @notice Bytecode checks of `formal/Refinement/Swarm/AsyncSwapMatchPair.lean`. `_matchPair` is private;
 ///         `matchBook(key, 1)` runs it exactly once, as `_matchPair(bidId, askId)`, on a crossed book of
@@ -125,25 +124,17 @@ contract AsyncSwapMatchPairFormalTest is FormalMatchD {
         }
     }
 
-    /// @notice formal/Refinement/Swarm/AsyncSwapMatchPair.lean:364 — a non-skipped pair whose resting (older) order has amountOutMin = 0 reverts with panic 0x12 when `sell.amountIn * buy.amountIn < 2^256` and with `MathOverflowedMulDiv` otherwise. With `small`, both amounts are below 2^128 so the product fits one word.
-    function testFuzz_matchPair_reverts_restingZero(
-        uint256[6] memory s,
-        bool rb,
-        uint256 sellIn,
-        uint256 buyIn,
-        bool small
-    ) public {
+    /// @notice formal/Refinement/Swarm/AsyncSwapMatchPair.lean:364 — a non-skipped pair whose resting (older) order has amountOutMin = 0 reverts with panic 0x12 (128-bit amounts: the product always fits).
+    function testFuzz_matchPair_reverts_restingZero(uint256[6] memory s, bool rb, uint256 sellIn, uint256 buyIn)
+        public
+    {
         Case memory c = _mkCase(s, rb ? 1 : 0);
         if (!_strictCross(c)) return;
-        uint256 maxIn = small ? type(uint128).max : type(uint256).max;
-        sellIn = bound(sellIn, 1, maxIn);
-        buyIn = bound(buyIn, 1, maxIn);
-        _storeWord(c.pid, c.sellId, 1, sellIn);
-        _storeWord(c.pid, c.buyId, 1, buyIn);
-        _storeWord(c.pid, rb ? c.buyId : c.sellId, 2, 0);
-        // sell.amountIn * buy.amountIn < 2^256 (buyIn >= 1)
-        if (sellIn <= type(uint256).max / buyIn) vm.expectRevert(stdError.divisionError);
-        else vm.expectRevert(Math.MathOverflowedMulDiv.selector);
+        uint256 sellMin = rb ? _info(c.pid, c.sellId).amountOutMin : 0;
+        uint256 buyMin = rb ? 0 : _info(c.pid, c.buyId).amountOutMin;
+        _storeAmounts(c.pid, c.sellId, bound(sellIn, 1, type(uint128).max), sellMin);
+        _storeAmounts(c.pid, c.buyId, bound(buyIn, 1, type(uint128).max), buyMin);
+        vm.expectRevert(stdError.divisionError);
         _run(_matchCalls(c.k));
     }
 }

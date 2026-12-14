@@ -7,8 +7,8 @@ import {RadixPriceTree} from "@async-swap/libraries/RadixPriceTree.sol";
 /// @notice Bytecode checks of `formal/Refinement/Swarm/AsyncSwapMostSignificantBit.lean`. The private
 ///         `RadixPriceTree._mostSignificantBit(value)` is observed through the real `insert`: inserting a
 ///         second price into a one-leaf tree creates a branch whose `bit` is
-///         `_mostSignificantBit(price ^ leafPrice)`. For `value = 0` the tree is a root leaf whose price has
-///         no `leaves` entry (inserting that price again gives `differing = 0`).
+///         `_mostSignificantBit(price ^ leafPrice)`. A present price returns early, so `value` is never 0
+///         there; v4-core's `BitMath`, which replaced the library's own function, rejects 0.
 contract AsyncSwapMostSignificantBitFormalTest is FormalRefA {
     RadixPriceTreeHarness h;
 
@@ -18,14 +18,8 @@ contract AsyncSwapMostSignificantBitFormalTest is FormalRefA {
 
     /// @dev Runs `_mostSignificantBit(v)` inside `insert` and returns the bit it produced.
     function _msbViaInsert(uint128 a, uint128 v) internal returns (uint8) {
-        if (v == 0) {
-            // Root leaf holding `a`, with no `leaves[a]` entry.
-            h.setNode(1, RadixPriceTree.Node({parent: 0, left: 0, right: 0, price: a, bit: 0, leaf: true}));
-            h.setRoot(1);
-            h.setNextNodeId(1);
-        } else {
-            assertTrue(h.insert(a));
-        }
+        vm.assume(v != 0);
+        assertTrue(h.insert(a));
         assertTrue(h.insert(a ^ v), "insert succeeds");
         RadixPriceTree.Node memory branch = h.node(h.root());
         assertFalse(branch.leaf, "new root is the branch");
@@ -45,7 +39,7 @@ contract AsyncSwapMostSignificantBitFormalTest is FormalRefA {
     }
 
     /// @notice formal/Refinement/Swarm/AsyncSwapMostSignificantBit.lean:117 — for every uint128 value it
-    ///         returns Nat.log2(value) (0 for 0).
+    ///         returns Nat.log2(value) (0 does not occur).
     function testFuzz_mostSignificantBit_eq_log2(uint128 a, uint128 v) public {
         assertEq(_msbViaInsert(a, v), _log2(v));
     }

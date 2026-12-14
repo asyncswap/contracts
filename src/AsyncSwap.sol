@@ -389,6 +389,7 @@ contract AsyncSwap is BaseHook, EIP712 {
     ///         `PoolManager.settleFor(hook)`, for native output by sending ETH to this hook.
     /// @param  data abi.encode(filler) — the address that should receive the maker's input.
     function executeOrder(AsyncOrder calldata order, bytes calldata data) external {
+        PoolId poolId = order.key.toId();
         address filler = abi.decode(data, (address));
         bytes32 id = order.orderId();
 
@@ -399,20 +400,20 @@ contract AsyncSwap is BaseHook, EIP712 {
         if (output.isAddressZero()) {
             uint256 pending;
             assembly ("memory-safe") { pending := tload(PENDING_NATIVE_DEPOSIT_SLOT) }
-            (, uint256 amountOutMin) = (this.asyncOrderInfo(order.key.toId(), id));
+            uint256 amountOutMin = asyncOrders[poolId].orders[id].amountOutMin;
             amountOutMin += calculatePoolFee(order.key.fee, amountOutMin);
             if (pending < amountOutMin) revert UnaccountedNativeOutput();
             assembly ("memory-safe") {
                 tstore(PENDING_NATIVE_DEPOSIT_SLOT, sub(pending, amountOutMin))
             }
         }
-        AsyncFiller.State storage state = asyncOrders[order.key.toId()];
+        AsyncFiller.State storage state = asyncOrders[poolId];
         // A plain fill cannot skip a live auction premium; flash fills pay it through the Router.
         DutchAuction.requireNoPremium(state, auctions, id);
         uint256 fee = calculatePoolFee(order.key.fee, state.orders[id].amountOutMin);
         AsyncMatching.fill(
             state,
-            priceBooks[order.key.toId()],
+            priceBooks[poolId],
             AsyncMatching.FillParams({
                 order: order,
                 id: id,
@@ -445,6 +446,7 @@ contract AsyncSwap is BaseHook, EIP712 {
     /// @dev The Router calls this only after settling the maker's input. The transient hand-off
     ///      prevents stale order ids or a different executor from triggering a match.
     function matchNewOrder(AsyncOrder calldata order) external returns (uint8 matched) {
+        PoolId poolId = order.key.toId();
         bytes32 id;
         address executor;
         assembly ("memory-safe") {
@@ -454,17 +456,18 @@ contract AsyncSwap is BaseHook, EIP712 {
             tstore(PENDING_MATCH_EXECUTOR_SLOT, 0)
         }
         if (id == bytes32(0) || msg.sender != executor) revert AsyncFiller.NotAuthorizedExecutor();
-        return IncomingMatching.matchNewOrder(asyncOrders[order.key.toId()], priceBooks[order.key.toId()], order, id);
+        return IncomingMatching.matchNewOrder(asyncOrders[poolId], priceBooks[poolId], order, id);
     }
 
     /// @notice Permissionless executor entry for retrying a resting order against current pool LPs.
     /// @dev Must run inside PoolManager.unlock. Router calls this after validating the request path.
     function tryFillOrderFromPoolLiquidity(AsyncOrder calldata order) external returns (bool filled) {
-        if (!asyncOrders[order.key.toId()].isExecutor[order.owner][msg.sender]) {
+        PoolId poolId = order.key.toId();
+        if (!asyncOrders[poolId].isExecutor[order.owner][msg.sender]) {
             revert AsyncFiller.NotAuthorizedExecutor();
         }
         bytes32 id = order.orderId();
-        if (asyncOrders[order.key.toId()].orders[id].amountIn == 0) revert AsyncFiller.OrderNotFound();
+        if (asyncOrders[poolId].orders[id].amountIn == 0) revert AsyncFiller.OrderNotFound();
         try this.fillOrderFromPoolLiquidity(order, id, 0) {
             return true;
         } catch (bytes memory reason) {
@@ -489,6 +492,7 @@ contract AsyncSwap is BaseHook, EIP712 {
     /// @notice Permissionlessly continue a crossed book inside a PoolManager unlock.
     /// @dev The Router exposes the unlock wrapper; each call processes at most eight pairs.
     function matchBook(PoolKey calldata key, uint8 maxMatches) external returns (uint8 matched) {
+        PoolId poolId = key.toId();
         // An arrival may be staged or indexed while input and bid are being paid. Both forms
         // wait until the Router hands the fully funded order to `matchNewOrder`.
         bytes32 pending;
@@ -497,18 +501,19 @@ contract AsyncSwap is BaseHook, EIP712 {
         }
         if (
             pending != bytes32(0)
-                && (asyncOrders[key.toId()].orders[pending].amountIn != 0 || IncomingMatching.pending(key.toId()))
+                && (asyncOrders[poolId].orders[pending].amountIn != 0 || IncomingMatching.pending(poolId))
         ) return 0;
-        return AsyncMatching.matchBook(asyncOrders[key.toId()], priceBooks[key.toId()], key, maxMatches);
+        return AsyncMatching.matchBook(asyncOrders[poolId], priceBooks[poolId], key, maxMatches);
     }
 
     /// @notice Maker updates the limit price of an unfilled order. Direct call from the maker —
     ///         pure state mutation, no PM interaction, so no unlock or router needed.
     function updatePrice(AsyncOrder calldata order, uint256 newAmountOutMin) external {
+        PoolId poolId = order.key.toId();
         bytes32 id = order.orderId();
         AsyncMatching.updatePrice(
-            asyncOrders[order.key.toId()],
-            priceBooks[order.key.toId()],
+            asyncOrders[poolId],
+            priceBooks[poolId],
             AsyncMatching.UpdateParams({order: order, id: id, newAmountOutMin: newAmountOutMin, caller: msg.sender})
         );
     }
@@ -543,10 +548,11 @@ contract AsyncSwap is BaseHook, EIP712 {
     /// @dev The trusted Router needs no grant: it cancels only for `order.owner` or with the owner's signature,
     ///      and a cancel only returns input to the owner, so revoking the Router never traps a maker's orders.
     function cancelOrder(AsyncOrder calldata order) external {
+        PoolId poolId = order.key.toId();
         bytes32 id = order.orderId();
         AsyncMatching.cancel(
-            asyncOrders[order.key.toId()],
-            priceBooks[order.key.toId()],
+            asyncOrders[poolId],
+            priceBooks[poolId],
             AsyncMatching.CancelParams({
                 order: order, id: id, hook: address(this), executor: msg.sender == router ? order.owner : msg.sender
             })
@@ -616,13 +622,13 @@ contract AsyncSwap is BaseHook, EIP712 {
                 hookData.priorityFee
             )
         );
-        bytes32 id = keccak256(abi.encode(block.chainid, poolId, hookData.user, zeroForOne, salt));
+        bytes32 id = AsyncOrderLibrary.hashId(PoolId.unwrap(poolId), hookData.user, zeroForOne, salt);
         // Collision walk: the same maker submitting identical (amountIn, amountOutMin) twice
         // in one block lands on the same salt. Re-hash with an attempt counter until the
         // slot is free. The caller pays the extra gas.
         while (state.orders[id].amountIn != 0) {
             salt = keccak256(abi.encode(salt));
-            id = keccak256(abi.encode(block.chainid, poolId, hookData.user, zeroForOne, salt));
+            id = AsyncOrderLibrary.hashId(PoolId.unwrap(poolId), hookData.user, zeroForOne, salt);
         }
 
         IncomingMatching.stage(

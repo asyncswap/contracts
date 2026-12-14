@@ -5,7 +5,7 @@ import {TokenTransfers} from "./libraries/TokenTransfers.sol";
 import {ISignatureTransfer} from "@async-swap/interfaces/ISignatureTransfer.sol";
 import {OrderSignatures} from "@async-swap/libraries/OrderSignatures.sol";
 import {AsyncFiller} from "@async-swap/libraries/AsyncFiller.sol";
-import {AsyncOrder} from "@async-swap/types/AsyncOrder.sol";
+import {AsyncOrder, AsyncOrderLibrary} from "@async-swap/types/AsyncOrder.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {Multicall} from "@openzeppelin/contracts/utils/Multicall.sol";
 import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
@@ -15,6 +15,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {IPoolManager, SwapParams} from "v4-core/interfaces/IPoolManager.sol";
 import {SafeCast} from "v4-core/libraries/SafeCast.sol";
 import {Currency, CurrencyLibrary} from "v4-core/types/Currency.sol";
+import {PoolId} from "v4-core/types/PoolId.sol";
 import {PoolIdLibrary, PoolKey} from "v4-core/types/PoolKey.sol";
 import {AsyncSwap} from "src/AsyncSwap.sol";
 import {RouterFlashFills} from "src/RouterFlashFills.sol";
@@ -557,6 +558,6 @@ contract Router is EIP712, Multicall {
 
     /// @dev MUST match AsyncOrderLibrary.orderId exactly: (chainId, poolId, owner, zeroForOne, salt).
     function _orderId(AsyncOrder memory order) private view returns (bytes32) {
-        return keccak256(abi.encode(block.chainid, order.key.toId(), order.owner, order.zeroForOne, order.salt));
+        return AsyncOrderLibrary.hashId(PoolId.unwrap(order.key.toId()), order.owner, order.zeroForOne, order.salt);
     }
 }

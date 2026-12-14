@@ -64,6 +64,11 @@ cyclic-pointer case is replaced by bounded lookup and missing-child rejection. F
 still spans uint64, while synthetic outer keys stay in 1..1,774,545. These test ports do not update or
 re-prove the historical Lean model. See [the validation report](../../benchmarks/orderbook/README.md).
 
+The queue inside a price level (`EligiblePrice`) reads an order's rank, position and exact limit from the order
+record. The Lean statements still describe the former tree, with its own rank map and node table, so these tests
+check the same properties against the new layout: an order is found by the leaf its record names, and a rank that
+is already queued is rejected instead of ignored. `EligiblePrice.t.sol` walks the whole structure after every step.
+
 Shared fixtures:
 - [`FormalBase.sol`](FormalBase.sol): `SetupHook` plus two funded makers, `_placeOrder`, and AsyncSwap's
   storage slots.

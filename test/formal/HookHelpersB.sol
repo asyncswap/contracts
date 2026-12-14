@@ -6,6 +6,7 @@ import {HookUnlockBase} from "./HookUnlockBase.sol";
 import {LibHelpersCasesB, RadixTreeHarnessB} from "./LibHelpersB.sol";
 import {AsyncSwap} from "@async-swap/AsyncSwap.sol";
 import {AsyncFiller} from "@async-swap/libraries/AsyncFiller.sol";
+import {EligiblePrice} from "@async-swap/libraries/EligiblePrice.sol";
 import {RadixPriceTree} from "@async-swap/libraries/RadixPriceTree.sol";
 import {AsyncOrder} from "@async-swap/types/AsyncOrder.sol";
 
@@ -30,14 +31,14 @@ abstract contract HookHelpersCasesB is HookUnlockBase, LibHelpersCasesB {
     }
 
     function _priorityKeyOf(bytes32 id) internal view returns (uint128) {
+        uint256 w0 = uint256(_loadHook(bytes32(_orderSlot(poolId, id))));
         uint256 w2 = uint256(_loadHook(bytes32(_orderSlot(poolId, id) + 2)));
-        uint128 rank = AsyncFiller._priorityKey(uint64(w2 >> 128), _sequenceOf(poolId, id));
-        // The rank is not stored on the order: check that the level's queue holds the order under it.
-        bool isBuy = (w2 >> 240) & 0xff != 0;
+        // The rank is not stored on its own: check that the level's queue holds the order where the order says.
+        bool isBuy = (w0 >> 240) & 0xff != 0;
         uint256 book = uint256(keccak256(abi.encode(poolId, PRICE_BOOKS_SLOT)));
-        uint256 level = uint256(keccak256(abi.encode(uint256(uint128(w2)), book + (isBuy ? 7 : 8))));
-        assertEq(_loadHook(keccak256(abi.encode(uint256(rank), level + 3))), id, "queued under its rank");
-        return rank;
+        uint256 level = uint256(keccak256(abi.encode(uint256(uint24(w2 >> 128)), book + (isBuy ? 7 : 8))));
+        assertEq(_loadHook(keccak256(abi.encode(uint256(uint32(w2 >> 152)), level + 1))), id, "queued in its leaf");
+        return EligiblePrice._rank(w2);
     }
 
     /// @dev `_placeOrder` with a priority bid, through the Router (which pays the bid in the same unlock).

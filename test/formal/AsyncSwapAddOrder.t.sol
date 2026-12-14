@@ -103,6 +103,7 @@ contract AsyncSwapAddOrderFormalTest is FormalSlotsB {
         uint256 n = x.nPre % 4;
         for (uint256 i; i < n; ++i) {
             uint256 r = uint256(keccak256(abi.encode(x.seed, i, "r")));
+            h.release(PID, _preId(x.seed, i));
             h.addOrder(
                 PID,
                 AsyncFiller.NewOrder({
@@ -119,6 +120,9 @@ contract AsyncSwapAddOrderFormalTest is FormalSlotsB {
         }
         h.setPoolFields(PID, address(uint160(x.seed)), address(uint160(x.seed >> 8)), address(uint160(x.seed >> 16)));
         h.setExecutor(PID, x.owner, address(uint160(x.seed >> 24)), true);
+        // The hook only reuses the id of an order that is gone, so the target id is never queued already.
+        h.release(PID, targetId);
+        h.release(OTHER, targetId);
         h.addOrder(
             OTHER,
             AsyncFiller.NewOrder({
@@ -190,15 +194,17 @@ contract AsyncSwapAddOrderFormalTest is FormalSlotsB {
     {
         return AsyncFiller.OrderInfo({
             owner: o.owner,
+            createdSequence: uint48(seq),
+            reprices: 0,
             amountIn: uint128(o.amountIn),
             amountOutMin: uint128(o.amountOutMin),
-            price: p,
+            price: uint24(p),
             isBuy: o.isBuy,
             zeroForOne: o.zeroForOne,
             sequence: seq,
-            reprices: 0,
             priorityFee: uint64(o.priorityFee % 2 ** 64),
-            createdSequence: uint48(seq)
+            leaf: 0,
+            parent: 0
         });
     }
 
@@ -253,6 +259,7 @@ contract AsyncSwapAddOrderFormalTest is FormalSlotsB {
         for (uint256 matching; matching < 2; ++matching) {
             In memory x;
             x.id = keccak256(abi.encode("tick-extreme", matching));
+            x.seq = uint64(matching); // sequences are never reused in a pool
             x.owner = address(0xBEEF);
             x.amountIn = type(uint128).max;
             x.amountOutMin = 1;
@@ -448,6 +455,7 @@ contract AsyncSwapAddOrderFormalTest is FormalSlotsB {
             AsyncFiller.OrderInfo memory now_ = a.order(PID, j);
             AsyncFiller.OrderInfo memory was = b.order(PID, j);
 
+            (now_.parent, was.parent) = (0, 0); // the order's place in its level's queue, which `_append` may move
             assertEq(keccak256(abi.encode(now_)), keccak256(abi.encode(was)), "other order");
         }
         (address pm, address num, address fv) = a.poolFields(PID);

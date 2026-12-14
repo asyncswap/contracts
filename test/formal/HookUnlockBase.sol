@@ -217,8 +217,8 @@ abstract contract HookUnlockBase is FormalBase, IUnlockCallback {
         return uint256(keccak256(abi.encode(PoolId.unwrap(pid), ASYNC_ORDERS_SLOT)));
     }
 
-    /// @dev `asyncOrders[pid].orders[id]` base slot (5 words: owner, amountIn, amountOutMin,
-    ///      {price, isBuy, zeroForOne, sequence}, {priorityFee, priorityKey}).
+    /// @dev `asyncOrders[pid].orders[id]` base slot (3 words: {owner, createdSequence, reprices,
+    ///      isBuy, zeroForOne}, {amountIn, amountOutMin}, {sequence, priorityFee, price, leaf, parent}).
     function _orderSlot(PoolId pid, bytes32 id) internal pure returns (uint256) {
         return uint256(keccak256(abi.encode(id, _stateSlot(pid) + 3)));
     }
@@ -231,7 +231,7 @@ abstract contract HookUnlockBase is FormalBase, IUnlockCallback {
     }
 
     function _sequenceOf(PoolId pid, bytes32 id) internal view returns (uint64) {
-        return uint64(uint256(_loadHook(bytes32(_orderSlot(pid, id)))) >> 160);
+        return uint64(uint256(_loadHook(bytes32(_orderSlot(pid, id) + 2))));
     }
 
     /// @dev `priceBooks[pid]` word 0: {nextSequence, openOrderCount}.

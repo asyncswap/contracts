@@ -18,8 +18,7 @@ contract AsyncSwapOrderBookLevelFormalTest is FormalSlotsB {
     function _priceKey(bytes32[] memory ids, uint256 sel, bool pick, uint128 k) internal view returns (uint128, bool) {
         if (!pick || ids.length == 0) return (k, sel % 2 == 0);
         bytes32 s = _orderSlot(poolId, ids[sel % ids.length]);
-        uint256 w = uint256(_loadHook(_add(s, 2)));
-        return (uint128(w), uint8(w >> 240) == 1);
+        return (uint24(uint256(_loadHook(_add(s, 2))) >> 128), uint8(uint256(_loadHook(s)) >> 240) == 1);
     }
 
     /// @notice formal/Refinement/Swarm/AsyncSwapOrderBookLevel.lean:63 — the callee is read-only, so the call leaves the
@@ -61,7 +60,7 @@ contract AsyncSwapOrderBookLevelFormalTest is FormalSlotsB {
         _assertNoHookWrites();
         (bytes32 head, bytes32 tail, uint32 count) = abi.decode(ret, (bytes32, bytes32, uint32));
         bytes32 lvl = _levelSlot(poolId, isBuy, price);
-        assertEq(count, uint32(uint256(_loadHook(lvl)) >> 96));
+        assertEq(count, uint32(uint256(_loadHook(lvl)) >> 32));
         if (count == 0) {
             assertEq(head, bytes32(0));
             assertEq(tail, bytes32(0));

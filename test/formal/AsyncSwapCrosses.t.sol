@@ -25,12 +25,16 @@ contract AsyncSwapCrossesFormalTest is FormalRefA {
         uint128 sOut;
     }
 
+    /// @dev The keys `_crosses` is called with; it takes them as arguments.
+    uint128 bidKey;
+    uint128 askKey;
+
     function setUp() public {
         h = new AsyncBookHarness();
         key = PoolKey(Currency.wrap(address(1)), Currency.wrap(address(2)), 0x800000, 60, IHooks(address(0)));
     }
 
-    function _order(bool isBuy, uint128 price, uint128 amountIn, uint128 amountOutMin, uint64 seq)
+    function _order(bool isBuy, uint128 amountIn, uint128 amountOutMin, uint64 seq)
         internal
         pure
         returns (AsyncFiller.OrderInfo memory o)
@@ -38,21 +42,21 @@ contract AsyncSwapCrossesFormalTest is FormalRefA {
         o.owner = address(0xA11CE);
         o.amountIn = amountIn;
         o.amountOutMin = amountOutMin;
-        o.price = price;
         o.isBuy = isBuy;
         o.sequence = seq;
     }
 
     function _book(uint128 bk, uint128 sk, Amounts memory a) internal {
-        h.setOrder(BID, _order(true, bk, a.bIn, a.bOut, 1));
-        h.setOrder(ASK, _order(false, sk, a.sIn, a.sOut, 2));
+        (bidKey, askKey) = (bk, sk);
+        h.setOrder(BID, _order(true, a.bIn, a.bOut, 1));
+        h.setOrder(ASK, _order(false, a.sIn, a.sOut, 2));
     }
 
     /// @dev Runs matchBook once. Returns (reverted, revert data, crosses-was-true).
     function _run() internal returns (bool reverted, bytes memory ret, bool crossed) {
         vm.record();
         bool ok;
-        (ok, ret) = address(h).staticcall(abi.encodeCall(h.crosses, (BID, ASK)));
+        (ok, ret) = address(h).staticcall(abi.encodeCall(h.crosses, (BID, ASK, bidKey, askKey)));
         (, bytes32[] memory writes) = vm.accesses(address(h));
         reverted = !ok;
         assertEq(writes.length, 0, "_crosses writes nothing");

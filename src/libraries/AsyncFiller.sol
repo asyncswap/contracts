@@ -9,7 +9,6 @@ import {SafeCast} from "v4-core/libraries/SafeCast.sol";
 import {PoolId} from "v4-core/types/PoolId.sol";
 import {PoolIdLibrary, PoolKey} from "v4-core/types/PoolKey.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {RadixPriceTree} from "@async-swap/libraries/RadixPriceTree.sol";
 import {TickBitmap} from "@async-swap/libraries/TickBitmap.sol";
 import {EligiblePrice} from "@async-swap/libraries/EligiblePrice.sol";
 import {TickPrice} from "@async-swap/libraries/TickPrice.sol";
@@ -27,7 +26,6 @@ library AsyncFiller {
     using CurrencySettler for Currency;
     using SafeCast for uint256;
     using PoolIdLibrary for PoolKey;
-    using RadixPriceTree for RadixPriceTree.Tree;
     using TickBitmap for TickBitmap.Tree;
 
     uint64 internal constant MAX_PRIORITY_FEE = type(uint64).max;
@@ -42,32 +40,42 @@ library AsyncFiller {
 
     /// @notice Open-order record. Filler fills are full-order; direct matches can reduce it
     ///         partially while keeping the remaining input in escrow.
-    /// @dev Three storage slots; reorder only with the packing in mind. The priority-queue rank is not stored: it is
-    ///      `_priorityKey(priorityFee, sequence)`, so an order must leave the queue (`_remove`) before either changes.
+    /// @dev Three storage slots; reorder only with the packing in mind: `EligiblePrice`, `_store` and
+    ///      `IncomingMatching`'s staging depend on it. The queue rank is the bid, then the sequence (see
+    ///      `EligiblePrice`), so an order must leave the queue (`_remove`) before either changes.
     struct OrderInfo {
         // slot 0
         address owner;
-        uint64 sequence;
+        /// @dev Immutable settlement age; repricing only resets queue sequence. 2^48 orders per pool is out of reach.
+        uint48 createdSequence;
         /// @dev Maker reprices so far; signed reprices commit to it (`OrderSignatures.hashUpdatePrice`).
         uint32 reprices;
+        bool isBuy;
+        bool zeroForOne;
         // slot 1
         uint128 amountIn;
         uint128 amountOutMin;
         // slot 2
-        uint128 price;
+        uint64 sequence;
         /// @dev The bid, escrowed as hook claims since the order was created.
         uint64 priorityFee;
-        /// @dev Immutable settlement age; repricing only resets queue sequence. 2^48 orders per pool is out of reach.
-        uint48 createdSequence;
-        bool isBuy;
-        bool zeroForOne;
+        /// @dev `_priceKey`: at most 2 * MAX_TICK + 1.
+        uint24 price;
+        /// @dev Position in the price level's queue, written by `EligiblePrice` only.
+        uint32 leaf;
+        uint32 parent;
     }
 
-    /// @dev Orders at one price, highest bid first, then earliest.
+    /// @dev Orders at one price, highest bid first, then earliest. `EligiblePrice` owns every field.
     struct PriceLevel {
-        RadixPriceTree.Tree priorityOrders;
-        mapping(uint128 priorityKey => bytes32 orderId) priorityOrderIds;
-        mapping(uint32 nodeId => EligiblePrice.Ratio) exactBounds;
+        uint32 root;
+        uint32 size;
+        uint32 nextLeaf;
+        uint32 freeLeaf;
+        uint32 nextBranch;
+        uint32 freeBranch;
+        mapping(uint32 leaf => bytes32 orderId) orderIds;
+        mapping(uint32 branch => EligiblePrice.Branch) branches;
     }
 
     struct MatchAmounts {
@@ -170,20 +178,25 @@ library AsyncFiller {
             }
             self.numeraire.take(self.poolManager, address(this), priorityFee, true);
         }
-        uint128 price = _priceKey(isBuy, zeroForOne, amountIn, amountOutMin);
+        uint24 price = _priceKey(isBuy, zeroForOne, amountIn, amountOutMin);
         uint64 sequence = ++book.nextSequence;
-        self.orders[id] = OrderInfo({
-            owner: owner,
-            amountIn: amountIn.toUint128(),
-            amountOutMin: amountOutMin.toUint128(),
-            price: price,
-            isBuy: isBuy,
-            zeroForOne: zeroForOne,
-            sequence: sequence,
-            reprices: 0,
-            priorityFee: uint64(priorityFee),
-            createdSequence: uint48(sequence)
-        });
+        _store(
+            self.orders[id],
+            OrderInfo({
+                owner: owner,
+                createdSequence: uint48(sequence),
+                reprices: 0,
+                isBuy: isBuy,
+                zeroForOne: zeroForOne,
+                amountIn: amountIn.toUint128(),
+                amountOutMin: amountOutMin.toUint128(),
+                sequence: sequence,
+                priorityFee: uint64(priorityFee),
+                price: price,
+                leaf: 0,
+                parent: 0
+            })
+        );
         _append(self, book, id);
     }
 
@@ -253,7 +266,7 @@ library AsyncFiller {
     {
         (found, price) = isBuy ? book.bids.best(true) : book.asks.best(false);
         if (found) {
-            orderId = bestAtPrice(book, isBuy, price);
+            orderId = bestAtPrice(self, book, isBuy, price);
             owner = self.orders[orderId].owner;
         }
     }
@@ -264,16 +277,17 @@ library AsyncFiller {
         returns (bytes32 head, bytes32 tail, uint32 orderCount)
     {
         PriceLevel storage priceLevel = isBuy ? book.bidLevels[price] : book.askLevels[price];
-        (bool hasHead, uint128 highestKey) = priceLevel.priorityOrders.best(true);
-        (bool hasTail, uint128 lowestKey) = priceLevel.priorityOrders.best(false);
-        head = hasHead ? priceLevel.priorityOrderIds[highestKey] : bytes32(0);
-        tail = hasTail ? priceLevel.priorityOrderIds[lowestKey] : bytes32(0);
-        return (head, tail, priceLevel.priorityOrders.size);
+        return (EligiblePrice.extreme(priceLevel, true), EligiblePrice.extreme(priceLevel, false), priceLevel.size);
     }
 
-    function bestAtPrice(Book storage book, bool isBuy, uint128 price) internal view returns (bytes32 id) {
+    function bestAtPrice(State storage self, Book storage book, bool isBuy, uint128 price)
+        internal
+        view
+        returns (bytes32 id)
+    {
         // The exact extremum comes first; fee and age break exact-price ties.
-        return eligibleAtPrice(book, isBuy, price, mostPermissiveAtPrice(book, isBuy, price));
+        PriceLevel storage l = isBuy ? book.bidLevels[price] : book.askLevels[price];
+        return EligiblePrice.best(l, self.orders, EligiblePrice.mostPermissive(l, self.orders, isBuy), isBuy);
     }
 
     /// @notice Maker-only price update: `caller` must equal `order.owner` (the maker directly, or the
@@ -469,78 +483,58 @@ library AsyncFiller {
         emit AsyncOrderCancelled(order.key.toId(), id, order.owner, amountIn);
     }
 
+    /// @dev Write a whole record, one store per slot.
+    function _store(OrderInfo storage order, OrderInfo memory info) internal {
+        uint256 terms = uint256(uint160(info.owner)) | uint256(info.createdSequence) << 160 | uint256(info.reprices)
+            << 208 | uint256(info.isBuy ? 1 : 0) << 240 | uint256(info.zeroForOne ? 1 : 0) << 248;
+        uint256 amounts = uint256(info.amountIn) | uint256(info.amountOutMin) << 128;
+        uint256 queue = uint256(info.sequence) | uint256(info.priorityFee) << 64 | uint256(info.price) << 128
+            | uint256(info.leaf) << 152 | uint256(info.parent) << 184;
+        assembly ("memory-safe") {
+            sstore(order.slot, terms)
+            sstore(add(order.slot, 1), amounts)
+            sstore(add(order.slot, 2), queue)
+        }
+    }
+
     function _append(State storage self, Book storage book, bytes32 id) internal {
         OrderInfo storage order = self.orders[id];
-        PriceLevel storage priceLevel = order.isBuy ? book.bidLevels[order.price] : book.askLevels[order.price];
-        if (priceLevel.priorityOrders.size == 0) {
-            if (order.isBuy) book.bids.insert(order.price);
-            else book.asks.insert(order.price);
+        (bool isBuy, uint24 price) = (order.isBuy, order.price);
+        PriceLevel storage priceLevel = isBuy ? book.bidLevels[price] : book.askLevels[price];
+        if (priceLevel.size == 0) {
+            if (isBuy) book.bids.insert(price);
+            else book.asks.insert(price);
         }
-        uint128 rank = _priorityKey(order.priorityFee, order.sequence);
-        priceLevel.priorityOrders.insert(rank);
-        refreshExactPrice(self, book, id);
-        priceLevel.priorityOrderIds[rank] = id;
-        ++priceLevel.priorityOrders.size;
+        EligiblePrice.insert(priceLevel, self.orders, id, isBuy);
         ++book.openOrderCount;
     }
 
     function _remove(State storage self, Book storage book, bytes32 id) internal {
         OrderInfo storage order = self.orders[id];
-        PriceLevel storage priceLevel = order.isBuy ? book.bidLevels[order.price] : book.askLevels[order.price];
-        uint128 rank = _priorityKey(order.priorityFee, order.sequence);
-        EligiblePrice.remove(priceLevel.priorityOrders, priceLevel.exactBounds, rank, order.isBuy);
-        delete priceLevel.priorityOrderIds[rank];
-        --priceLevel.priorityOrders.size;
+        (bool isBuy, uint24 price) = (order.isBuy, order.price);
+        PriceLevel storage priceLevel = isBuy ? book.bidLevels[price] : book.askLevels[price];
+        EligiblePrice.remove(priceLevel, self.orders, id, isBuy);
         --book.openOrderCount;
-        if (priceLevel.priorityOrders.size == 0) {
-            // The emptied level is left in place: its tree is empty (root 0). Deleting it would also
-            // clear the tree's list of released ids; kept,
-            // those ids are reused at this price.
-            if (order.isBuy) book.bids.remove(order.price);
-            else book.asks.remove(order.price);
+        if (priceLevel.size == 0) {
+            // The emptied level keeps its released ids, which are reused at this price.
+            if (isBuy) book.bids.remove(price);
+            else book.asks.remove(price);
         }
-    }
-
-    function _priorityKey(uint64 priorityFee, uint64 sequence) internal pure returns (uint128) {
-        return (uint128(priorityFee) << 64) | uint128(type(uint64).max - sequence);
     }
 
     /// @dev Refresh even when a partial fill changes neither the price key nor remaining bid.
     function refreshExactPrice(State storage self, Book storage book, bytes32 id) internal {
         OrderInfo storage order = self.orders[id];
-        PriceLevel storage l = order.isBuy ? book.bidLevels[order.price] : book.askLevels[order.price];
-        EligiblePrice.refresh(
-            l.priorityOrders,
-            l.exactBounds,
-            _priorityKey(order.priorityFee, order.sequence),
-            exactPrice(order),
-            order.isBuy
-        );
+        (bool isBuy, uint24 price) = (order.isBuy, order.price);
+        EligiblePrice.refresh(isBuy ? book.bidLevels[price] : book.askLevels[price], self.orders, id, isBuy);
     }
 
-    function exactPrice(OrderInfo storage order) internal view returns (EligiblePrice.Ratio memory) {
-        return order.isBuy
-            ? EligiblePrice.Ratio(order.amountIn, order.amountOutMin)
-            : EligiblePrice.Ratio(order.amountOutMin, order.amountIn);
-    }
-
-    function eligibleAtPrice(Book storage book, bool isBuy, uint128 price, EligiblePrice.Ratio memory limit)
-        internal
-        view
-        returns (bytes32)
-    {
-        PriceLevel storage l = isBuy ? book.bidLevels[price] : book.askLevels[price];
-        (bool found, uint128 rank) = EligiblePrice.best(l.priorityOrders, l.exactBounds, limit, isBuy);
-        return found ? l.priorityOrderIds[rank] : bytes32(0);
-    }
-
-    function mostPermissiveAtPrice(Book storage book, bool isBuy, uint128 price)
+    function mostPermissiveAtPrice(State storage self, Book storage book, bool isBuy, uint128 price)
         internal
         view
         returns (EligiblePrice.Ratio memory)
     {
-        PriceLevel storage l = isBuy ? book.bidLevels[price] : book.askLevels[price];
-        return l.exactBounds[l.priorityOrders.root];
+        return EligiblePrice.mostPermissive(isBuy ? book.bidLevels[price] : book.askLevels[price], self.orders, isBuy);
     }
 
     /// @dev The order's book level: the v4 tick of its exact limit, ordered by numeraire per asset
@@ -548,8 +542,9 @@ library AsyncFiller {
     function _priceKey(bool isBuy, bool zeroForOne, uint256 amountIn, uint256 amountOut)
         internal
         pure
-        returns (uint128)
+        returns (uint24)
     {
-        return TickPrice.key(isBuy, zeroForOne, amountIn, amountOut);
+        // At most 2 * MAX_TICK + 1, which fits.
+        return uint24(TickPrice.key(isBuy, zeroForOne, amountIn, amountOut));
     }
 }

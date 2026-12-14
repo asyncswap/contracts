@@ -5,7 +5,7 @@ import {AsyncBookHarness, FormalRefA} from "./FormalHarnessesA.sol";
 import {AsyncFiller} from "@async-swap/libraries/AsyncFiller.sol";
 
 /// @notice Bytecode checks of `formal/Refinement/Swarm/AsyncSwapPriorityKey.lean`. The private
-///         `AsyncFiller._priorityKey(priorityFee, sequence)` is observed through the real internal
+///         queue rank of (priorityFee, sequence), `EligiblePrice._rank`, is observed through the real internal
 ///         `AsyncFiller._append` in PriorityFee mode, which stores
 ///         `order.priorityKey = _priorityKey(paidPriorityFee(order), order.sequence)`. With the bid escrowed,
 ///         `paidPriorityFee` is the stored `priorityFee`, so both arguments range over all of `uint64`.
@@ -23,7 +23,7 @@ contract AsyncSwapPriorityKeyFormalTest is FormalRefA {
         o.amountIn = 1;
         o.amountOutMin = 1;
         // The outer index accepts tick keys; fee and sequence still span all uint64 values.
-        o.price = 1 + price % 1_774_545;
+        o.price = uint24(1 + price % 1_774_545);
         o.isBuy = isBuy;
         o.sequence = seq;
         o.priorityFee = fee;

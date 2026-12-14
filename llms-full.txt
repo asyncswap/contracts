@@ -32,7 +32,7 @@ Sitemap:
 - [NativeClaims](/reference/src/NativeClaims): Redeems the caller's PoolManager native ETH claims to a chosen recipient.
 - [Router](/reference/src/Router): Thin entrypoint for makers (`swap`, `topUpPriorityFee`, `cancelOrder`, `cancelAndWithdraw`, `withdrawClaims`), fillers (`fillOrder`) and keepers (`matchBook`, `fillFromPoolLiquidity`), batched with `multicall`. Each action goes through `IPoolManager.unlock` so the hook can operate on PM debts. Native payouts/refunds are PoolManager claims (ID 0), redeemable through NativeClaims or `withdrawClaims`; ERC20 payouts remain direct.
 - [RouterFlashFills](/reference/src/RouterFlashFills): The Router's flash-fill surface (`IAsyncSwapCallback`). The Router creates this module in its constructor and runs it by DELEGATECALL from its `fallback`, so every call executes as the Router: the hook sees the Router as caller, and the transient filler slot lives in the Router's context. Kept out of the Router so its runtime stays under EIP-170.
-- [TokenClaims](/reference/src/TokenClaims): Redeems the caller's PoolManager currency claims to a chosen recipient.
+- [TokenClaims](/reference/src/TokenClaims): Deposits the caller's tokens or ETH as PoolManager currency claims, and redeems the caller's claims.
 - [BaseHook](/reference/src/BaseHook): abstract contract for hook implementations
 - [IFeeOwner](/reference/src/IFeeOwner)
 - [IAsyncSwapCallback](/reference/src/interfaces/IAsyncSwapCallback): The Router's callback fill surface: `fillOrderWithCallback` opens a fill and calls the filler back (`IAsyncSwapFlashFiller.asyncSwapFlashFill`); the `...InCallback` functions are the only Router calls accepted while that callback runs, and only from its filler. Every other Router entry point reverts `FlashFillActive` until the callback returns.
@@ -2375,7 +2375,7 @@ match the code on `main`. Each page links to its source file.
 
 # AsyncSwap
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/AsyncSwap.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/AsyncSwap.sol)
 
 **Inherits:** [BaseHook](/reference/src/BaseHook), EIP712
 
@@ -3920,7 +3920,7 @@ struct UserParams {
 
 # FeeVault
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/FeeVault.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/FeeVault.sol)
 
 Holds and redeems protocol fee claims, never maker escrow.
 
@@ -4053,7 +4053,7 @@ error ZeroAddress();
 
 # ImmutableState
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/ImmutableState.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/ImmutableState.sol)
 
 **Title:** Immutable State
 
@@ -4105,7 +4105,7 @@ error NotPoolManager();
 
 # MatchingEngine
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/MatchingEngine.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/MatchingEngine.sol)
 
 **Title:** MatchingEngine
 
@@ -4578,7 +4578,7 @@ struct Book {
 
 # NativeClaims
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/NativeClaims.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/NativeClaims.sol)
 
 Redeems the caller's PoolManager native ETH claims to a chosen recipient.
 
@@ -4700,7 +4700,7 @@ error ReentrantRedemption();
 
 # Router
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/Router.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/Router.sol)
 
 **Inherits:** EIP712, Multicall
 
@@ -5477,7 +5477,7 @@ enum ActionType {
 
 # RouterFlashFills
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/RouterFlashFills.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/RouterFlashFills.sol)
 
 **Inherits:** [IAsyncSwapCallback](/reference/src/interfaces/IAsyncSwapCallback)
 
@@ -5953,13 +5953,14 @@ error MevTaxUnpaid(uint256 owed);
 
 # TokenClaims
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/TokenClaims.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/TokenClaims.sol)
 
-Redeems the caller's PoolManager currency claims to a chosen recipient.
+Deposits the caller's tokens or ETH as PoolManager currency claims, and redeems the caller's claims.
 
 <i>
-  Approve this contract for the currency claim ID on PoolManager before redeeming.
-  Claim ownership and allowances are enforced by PoolManager.burn. No hook escrow is accessible.
+  Approve this contract for the ERC-20 before depositing, and for the currency claim ID on PoolManager before
+  redeeming. Claim ownership and allowances are enforced by PoolManager. This contract keeps no balance, and no hook
+  escrow is accessible.
 </i>
 
 ## Constants
@@ -5972,10 +5973,10 @@ IPoolManager public immutable poolManager;
 
 ## State Variables
 
-### \_redeeming
+### \_entered
 
 ```solidity
-bool private _redeeming;
+bool private _entered;
 ```
 
 ## Functions
@@ -6002,9 +6003,33 @@ constructor(IPoolManager manager);
 | ---- | ---- | ----------- |
 | manager | `IPoolManager` |  |
 
+<a id="deposit-currency-address-uint256" />
+
+### deposit
+
+Credit `recipient` with `amount` claims of `currency`, paid by the caller.
+
+<i>
+  Native ETH (address zero) needs `msg.value == amount`; an ERC-20 deposit needs `msg.value == 0`.
+</i>
+
+```solidity
+function deposit(Currency currency, address recipient, uint256 amount) external payable nonReentrant;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| currency | `Currency` |  |
+| recipient | `address` |  |
+| amount | `uint256` |  |
+
 <a id="redeem-currency-address-uint256" />
 
 ### redeem
+
+Burn `amount` of the caller's `currency` claims and pay the currency to `recipient`.
 
 ```solidity
 function redeem(Currency currency, address recipient, uint256 amount) external nonReentrant;
@@ -6040,6 +6065,21 @@ function unlockCallback(bytes calldata data) external returns (bytes memory);
 
 ## Events
 
+### ClaimsDeposited
+
+```solidity
+event ClaimsDeposited(address indexed payer, address indexed recipient, Currency indexed currency, uint256 amount);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| payer | `address` |  |
+| recipient | `address` |  |
+| currency | `Currency` |  |
+| amount | `uint256` |  |
+
 ### ClaimsRedeemed
 
 ```solidity
@@ -6063,21 +6103,27 @@ event ClaimsRedeemed(address indexed owner, address indexed recipient, Currency 
 error OnlyPoolManager();
 ```
 
+### InvalidDeposit
+
+```solidity
+error InvalidDeposit();
+```
+
 ### InvalidRedemption
 
 ```solidity
 error InvalidRedemption();
 ```
 
-### ReentrantRedemption
+### ReentrantCall
 
 ```solidity
-error ReentrantRedemption();
+error ReentrantCall();
 ```
 
 # BaseHook
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/BaseHook.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/BaseHook.sol)
 
 **Inherits:** IHooks, [ImmutableState](/reference/src/ImmutableState)
 
@@ -6737,7 +6783,7 @@ error HookNotImplemented();
 
 # IFeeOwner
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/FeeVault.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/FeeVault.sol)
 
 ## Functions
 
@@ -6757,7 +6803,7 @@ function owner() external view returns (address);
 
 # IAsyncSwapCallback
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/interfaces/IAsyncSwapCallback.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/interfaces/IAsyncSwapCallback.sol)
 
 **Title:** IAsyncSwapCallback
 
@@ -6874,7 +6920,7 @@ function mevTaxOwed() external view returns (uint256);
 
 # IAsyncSwapFlashFiller
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/interfaces/IAsyncSwapFlashFiller.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/interfaces/IAsyncSwapFlashFiller.sol)
 
 **Title:** IAsyncSwapFlashFiller
 
@@ -6915,7 +6961,7 @@ function asyncSwapFlashFill(AsyncOrder calldata order, uint256 amountIn, uint256
 
 # ISignatureTransfer
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/interfaces/ISignatureTransfer.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/interfaces/ISignatureTransfer.sol)
 
 **Title:** ISignatureTransfer
 
@@ -7008,7 +7054,7 @@ struct SignatureTransferDetails {
 
 # IIncomingLiquidity
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/libraries/IncomingMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/IncomingMatching.sol)
 
 <i>
   The hook's existing self-call boundary rolls back a failed LP attempt atomically.
@@ -7034,7 +7080,7 @@ function fillOrderFromPoolLiquidity(AsyncOrder calldata order, bytes32 id, uint1
 
 # AsyncFiller
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/libraries/AsyncFiller.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/AsyncFiller.sol)
 
 **Title:** AsyncFiller
 
@@ -8142,7 +8188,7 @@ struct Book {
 
 # AsyncMatching
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/libraries/AsyncMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/AsyncMatching.sol)
 
 Linked matching module operating on the hook's order and radix-book storage.
 
@@ -9015,7 +9061,7 @@ struct UpdateParams {
 
 # ClaimTransfers
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/libraries/ClaimTransfers.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/ClaimTransfers.sol)
 
 <i>
   At most 16 makers and the FeeVault can each receive two currencies in eight matches.
@@ -9095,7 +9141,7 @@ struct Batch {
 
 # CurrencySettler
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/libraries/CurrencySettler.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/CurrencySettler.sol)
 
 **Title:** CurrencySettler
 
@@ -9146,7 +9192,7 @@ function take(Currency currency, IPoolManager manager, address recipient, uint25
 
 # DutchAuction
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/libraries/DutchAuction.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/DutchAuction.sol)
 
 **Title:** DutchAuction
 
@@ -9330,7 +9376,7 @@ struct Auction {
 
 # DynamicFeeOrdering
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/libraries/DynamicFeeOrdering.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/DynamicFeeOrdering.sol)
 
 **Title:** Dynamic fee ordering on pool-liquidity fills
 
@@ -9478,7 +9524,7 @@ event PoolPriceObserved(
 
 # EligiblePrice
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/libraries/EligiblePrice.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/EligiblePrice.sol)
 
 The orders of one price level: a radix tree on queue rank (highest bid first, then earliest) whose
 branches also summarize the most permissive exact limit below them.
@@ -10410,7 +10456,7 @@ struct Branch {
 
 # IncomingMatching
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/libraries/IncomingMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/IncomingMatching.sol)
 
 Fund a crossing arrival, match it in memory, then index only its remainder.
 
@@ -10802,7 +10848,7 @@ function _reduce(
 
 # MultiAsset
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/libraries/MultiAsset.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/MultiAsset.sol)
 
 **Title:** MultiAsset
 
@@ -11165,7 +11211,7 @@ struct PoolConfig {
 
 # OrderSignatures
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/libraries/OrderSignatures.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/OrderSignatures.sol)
 
 **Title:** OrderSignatures
 
@@ -11420,7 +11466,7 @@ function hashCancel(
 
 # PriorityFeeUpdates
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/libraries/PriorityFeeUpdates.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/PriorityFeeUpdates.sol)
 
 Funded priority amendments, linked separately to keep the hook within EIP-170.
 
@@ -11475,7 +11521,7 @@ event AsyncOrderPriorityFeeUpdated(
 
 # RadixPriceTree
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/libraries/RadixPriceTree.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/RadixPriceTree.sol)
 
 Patricia radix index for uint128 price levels. Inserts and removals
 traverse at most 128 branch bits; each distinct price creates one
@@ -11921,7 +11967,7 @@ struct Tree {
 
 # TickBitmap
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/libraries/TickBitmap.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/TickBitmap.sol)
 
 Three-level occupancy bitmap for the bounded tick-key domain.
 
@@ -12055,7 +12101,7 @@ struct Tree {
 
 # TickPrice
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/libraries/TickPrice.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/TickPrice.sol)
 
 Book levels on Uniswap v4 ticks: an order sits at the floor tick (spacing 1, 0.01% steps)
 of its exact currency1/currency0 limit. Levels are a fixed relative width at any price and
@@ -12164,7 +12210,7 @@ function floorTick(uint256 num, uint256 den) internal pure returns (int24);
 
 # TokenTransfers
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/libraries/TokenTransfers.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/TokenTransfers.sol)
 
 Require full ERC-20 delivery without charging extra to the sender; token-reported success is insufficient.
 
@@ -12333,7 +12379,7 @@ struct Balances {
 
 # AsyncSwapFlashFiller
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/periphery/AsyncSwapFlashFiller.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/periphery/AsyncSwapFlashFiller.sol)
 
 **Inherits:** [IAsyncSwapFlashFiller](/reference/src/interfaces/IAsyncSwapFlashFiller)
 
@@ -12546,7 +12592,7 @@ error NotOwner();
 
 # AsyncOrderLibrary
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/types/AsyncOrder.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/types/AsyncOrder.sol)
 
 **Title:** AsyncOrderLibrary
 
@@ -12615,7 +12661,7 @@ function hashId(bytes32 poolId, address owner, bool zeroForOne, bytes32 salt) in
 
 # AsyncOrder
 
-[Git Source](https://github.com/asyncswap/contracts/blob/0b1f553c295e34c1423a4cae33cf9e690441b899/src/types/AsyncOrder.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/types/AsyncOrder.sol)
 
 Represents an async order for a swap in the Uniswap V4 pool.
 

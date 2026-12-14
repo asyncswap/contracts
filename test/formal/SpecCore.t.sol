@@ -302,17 +302,22 @@ contract SpecCoreFormalTest is FormalSlotsB, IUnlockCallback {
         bytes32 o = _orderSlot(poolId, id);
         bool isBuy = !s.zeroForOne; // specified == numeraire (currency1)
         uint256 price = AsyncFiller._priceKey(isBuy, s.zeroForOne, s.amt, s.aom);
-        assertEq(uint256(_loadHook(o)), uint256(uint160(s.user)), "owner = hookData.user");
-        assertEq(uint256(_loadHook(_add(o, 1))), s.amt, "amountIn");
-        assertEq(uint256(_loadHook(_add(o, 2))), s.aom, "amountOutMin = hookData.amountOutMin");
-        uint256 packed = uint256(_loadHook(_add(o, 3)));
+        uint256 w0 = uint256(_loadHook(o));
+        assertEq(uint160(w0), uint160(s.user), "owner = hookData.user");
+        assertEq(w0 >> 224, 0, "reprices = 0");
+        uint256 amounts = uint256(_loadHook(_add(o, 1)));
+        assertEq(uint128(amounts), s.amt, "amountIn");
+        assertEq(amounts >> 128, s.aom, "amountOutMin = hookData.amountOutMin");
+        uint256 packed = uint256(_loadHook(_add(o, 2)));
         assertEq(uint128(packed), price, "price key");
-        assertEq((packed >> 128) & 0xff, isBuy ? 1 : 0, "isBuy");
-        assertEq((packed >> 136) & 0xff, s.zeroForOne ? 1 : 0, "zeroForOne");
-        assertEq(uint64(packed >> 144), seq, "sequence");
-        uint256 bidWord = uint256(_loadHook(_add(o, 4)));
-        assertEq(uint64(bidWord), s.pf, "priorityFee");
-        assertEq(uint128(bidWord >> 64), (s.pf << 64) | (type(uint64).max - seq), "priority key");
+        assertEq((packed >> 240) & 0xff, isBuy ? 1 : 0, "isBuy");
+        assertEq((packed >> 248) & 0xff, s.zeroForOne ? 1 : 0, "zeroForOne");
+        assertEq(uint64(w0 >> 160), seq, "sequence");
+        assertEq(uint64(packed >> 128), s.pf, "priorityFee");
+        assertEq(uint48(packed >> 192), seq, "createdSequence");
+        uint256 rank = (s.pf << 64) | (type(uint64).max - seq);
+        bytes32 level = keccak256(abi.encode(price, uint256(_bookSlot(poolId)) + (isBuy ? 7 : 8)));
+        assertEq(_loadHook(keccak256(abi.encode(rank, uint256(level) + 3))), id, "queued under its priority key");
         // `_append` linked it at the tail of its level.
         (, bytes32 tail,) = hook.orderBookLevel(poolId, isBuy, uint128(price));
         assertEq(tail, id, "appended at the tail");

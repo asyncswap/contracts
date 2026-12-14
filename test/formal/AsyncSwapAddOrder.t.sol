@@ -4,6 +4,7 @@ pragma solidity ^0.8.26;
 import {FormalSlotsB} from "./FormalSlotsB.sol";
 import {AsyncFillerBookHarness, BookMintEndpoint} from "./AsyncFillerBookHarness.sol";
 import {PoolId} from "v4-core/types/PoolId.sol";
+import {SafeCast} from "v4-core/libraries/SafeCast.sol";
 import {AsyncFiller} from "@async-swap/libraries/AsyncFiller.sol";
 
 /// @notice Bytecode checks of `formal/Refinement/Swarm/AsyncSwapAddOrder.lean`.
@@ -165,6 +166,10 @@ contract AsyncSwapAddOrderFormalTest is FormalSlotsB {
             return (false, e);
         }
         if (uint256(_nextSeqOf(a)) + 1 >= 2 ** 64) return (false, _panic(0x11));
+        // Amounts are stored in 128 bits; a larger one is rejected, not truncated.
+        if (o.amountIn > type(uint128).max || o.amountOutMin > type(uint128).max) {
+            return (false, abi.encodeWithSelector(SafeCast.SafeCastOverflow.selector));
+        }
         return (true, "");
     }
 
@@ -185,16 +190,15 @@ contract AsyncSwapAddOrderFormalTest is FormalSlotsB {
     {
         return AsyncFiller.OrderInfo({
             owner: o.owner,
-            amountIn: o.amountIn,
-            amountOutMin: o.amountOutMin,
+            amountIn: uint128(o.amountIn),
+            amountOutMin: uint128(o.amountOutMin),
             price: p,
             isBuy: o.isBuy,
             zeroForOne: o.zeroForOne,
             sequence: seq,
             reprices: 0,
             priorityFee: uint64(o.priorityFee % 2 ** 64),
-            priorityKey: uint128((o.priorityFee << 64) | (2 ** 64 - 1 - uint256(seq))),
-            createdSequence: seq
+            createdSequence: uint48(seq)
         });
     }
 
@@ -250,13 +254,32 @@ contract AsyncSwapAddOrderFormalTest is FormalSlotsB {
             In memory x;
             x.id = keccak256(abi.encode("tick-extreme", matching));
             x.owner = address(0xBEEF);
-            x.amountIn = type(uint256).max;
+            x.amountIn = type(uint128).max;
             x.amountOutMin = 1;
             x.isBuy = true;
             x.zeroForOne = false;
             x.feeKind = 2;
             _checkRun(x, matching == 1);
             assertEq(a.order(PID, x.id).price, 1_774_545);
+        }
+    }
+
+    /// @dev One past the limit on either leg is rejected and stores nothing.
+    function test_addOrder_rejectsAmountsOver128Bits() public {
+        for (uint256 matching; matching < 2; ++matching) {
+            for (uint256 leg; leg < 2; ++leg) {
+                In memory x;
+                x.id = keccak256(abi.encode("oversized", matching, leg));
+                x.owner = address(0xBEEF);
+                x.amountIn = leg == 0 ? 2 ** 128 : 1 ether;
+                x.amountOutMin = leg == 1 ? 2 ** 128 : 1 ether;
+                x.isBuy = true;
+                AsyncFiller.NewOrder memory o = _setup(x, 0);
+                (bool s, bytes memory ret) = _call(a, matching == 1, o);
+                assertFalse(s);
+                assertEq(ret, abi.encodeWithSelector(SafeCast.SafeCastOverflow.selector));
+                assertEq(a.order(PID, x.id).owner, address(0), "nothing stored");
+            }
         }
     }
 
@@ -272,7 +295,10 @@ contract AsyncSwapAddOrderFormalTest is FormalSlotsB {
         a.addOrder(PID, o);
         AsyncFiller.OrderInfo memory s = a.order(PID, o.id);
         assertEq(s.sequence, seq);
-        assertEq(uint256(s.priorityKey), (o.priorityFee << 64) | (2 ** 64 - 1 - uint256(seq)));
+        assertEq(
+            a.priorityOrderId(PID, s.isBuy, s.price, uint128((o.priorityFee << 64) | (2 ** 64 - 1 - uint256(seq)))),
+            o.id
+        );
     }
 
     function _checkRun(In memory x, bool viaMatching) internal {
@@ -284,6 +310,11 @@ contract AsyncSwapAddOrderFormalTest is FormalSlotsB {
         if (!ok) {
             assertFalse(s, "predicted a revert");
             assertEq(ret, err, "revert data");
+            if (bytes4(err) == SafeCast.SafeCastOverflow.selector) {
+                // Raised after the sequence bump, which the revert undoes: storage still equals `b`'s pre-state.
+                _assertSameStorage();
+                return;
+            }
             (, bytes32[] memory wa) = vm.accesses(address(a));
             assertEq(wa.length, 0);
             return;
@@ -390,7 +421,10 @@ contract AsyncSwapAddOrderFormalTest is FormalSlotsB {
         assertEq(s.zeroForOne, o.zeroForOne);
         assertEq(s.sequence, seq);
         assertEq(uint256(s.priorityFee), o.priorityFee % 2 ** 64);
-        assertEq(uint256(s.priorityKey), (o.priorityFee << 64) | (2 ** 64 - 1 - uint256(seq))); // _append re-keys with the paid fee, 0 here
+        assertEq(
+            a.priorityOrderId(PID, s.isBuy, s.price, uint128((o.priorityFee << 64) | (2 ** 64 - 1 - uint256(seq)))),
+            o.id
+        ); // queued under the rank of its fee and sequence
 
         _assertAddState(o, seq0);
     }

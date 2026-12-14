@@ -14,7 +14,7 @@ import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
 import {PoolKey, PoolIdLibrary} from "v4-core/types/PoolKey.sol";
 import {PoolId} from "v4-core/types/PoolId.sol";
 import {Currency} from "v4-core/types/Currency.sol";
-import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {SafeCast} from "v4-core/libraries/SafeCast.sol";
 import {TokenTransfers} from "@async-swap/libraries/TokenTransfers.sol";
 
 /// @dev The hook's existing self-call boundary rolls back a failed LP attempt atomically.
@@ -26,6 +26,7 @@ interface IIncomingLiquidity {
 /// @dev Active LP pools retain the existing storage path. Pending orders cannot match before funding.
 library IncomingMatching {
     using CurrencySettler for Currency;
+    using SafeCast for uint256;
     using StateLibrary for IPoolManager;
     using PoolIdLibrary for PoolKey;
 
@@ -80,28 +81,27 @@ library IncomingMatching {
         uint64 sequence = ++book.nextSequence;
         AsyncFiller.OrderInfo memory info = AsyncFiller.OrderInfo({
             owner: order.owner,
-            amountIn: order.amountIn,
-            amountOutMin: order.amountOutMin,
+            amountIn: order.amountIn.toUint128(),
+            amountOutMin: order.amountOutMin.toUint128(),
             price: AsyncFiller._priceKey(order.isBuy, order.zeroForOne, order.amountIn, order.amountOutMin),
             isBuy: order.isBuy,
             zeroForOne: order.zeroForOne,
             sequence: sequence,
             reprices: 0,
             priorityFee: uint64(order.priorityFee),
-            priorityKey: 0,
-            createdSequence: sequence
+            createdSequence: uint48(sequence)
         });
         bytes32 slot = STAGE;
         bytes32 poolSlot = POOL;
         bytes32 idSlot = ID;
         bytes32 id = order.id;
         PoolId poolId = order.poolId;
-        // Memory structs use one word per member. Eleven transient words bridge the funding
+        // Memory structs use one word per member. Ten transient words bridge the funding
         // callback without writing persistent order records or price/priority indexes.
         assembly ("memory-safe") {
             tstore(poolSlot, poolId)
             tstore(idSlot, id)
-            for { let i := 0 } lt(i, 11) { i := add(i, 1) } {
+            for { let i := 0 } lt(i, 10) { i := add(i, 1) } {
                 tstore(add(slot, i), mload(add(info, mul(i, 32))))
             }
         }
@@ -116,7 +116,8 @@ library IncomingMatching {
         // just to ask whether any opposite order crosses. Full selection happens after funding.
         EligiblePrice.Ratio memory other = AsyncFiller.mostPermissiveAtPrice(book, !order.isBuy, price);
         EligiblePrice.Ratio memory limit = EligiblePrice.Ratio(
-            order.isBuy ? order.amountIn : order.amountOutMin, order.isBuy ? order.amountOutMin : order.amountIn
+            (order.isBuy ? order.amountIn : order.amountOutMin).toUint128(),
+            (order.isBuy ? order.amountOutMin : order.amountIn).toUint128()
         );
         return order.isBuy ? EligiblePrice.le(other, limit) : EligiblePrice.le(limit, other);
     }
@@ -206,7 +207,7 @@ library IncomingMatching {
         assembly ("memory-safe") {
             stagedId := tload(idSlot)
             tstore(idSlot, 0)
-            for { let i := 0 } lt(i, 11) { i := add(i, 1) } {
+            for { let i := 0 } lt(i, 10) { i := add(i, 1) } {
                 mstore(add(incoming, mul(i, 32)), tload(add(slot, i)))
                 tstore(add(slot, i), 0)
             }
@@ -327,11 +328,11 @@ library IncomingMatching {
         ClaimTransfers.Batch memory batch
     ) private returns (uint256 refund) {
         uint256 oldInput = info.amountIn;
-        uint256 spent = Math.mulDiv(info.priorityFee, consumed, oldInput);
+        uint256 spent = uint256(info.priorityFee) * consumed / oldInput;
         AsyncMatching._creditPriorityFee(self, key, id, info.owner, spent, batch);
         info.priorityFee -= uint64(spent);
-        info.amountIn = oldInput - consumed;
-        info.amountOutMin = Math.mulDiv(info.amountOutMin, info.amountIn, oldInput, Math.Rounding.Ceil);
+        info.amountIn = uint128(oldInput - consumed);
+        info.amountOutMin = uint128(AsyncFiller.mulDivUp(info.amountOutMin, info.amountIn, oldInput));
         if (info.amountIn == 0 || AsyncFiller.belowMinimum(book, info.isBuy, info.amountIn, info.amountOutMin)) {
             AsyncMatching._creditPriorityFee(self, key, id, info.owner, info.priorityFee, batch);
             refund = info.amountIn;

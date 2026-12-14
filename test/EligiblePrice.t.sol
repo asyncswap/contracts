@@ -15,7 +15,7 @@ contract EligiblePriceTest is FormalRefA {
     function _put(uint128 rank, uint256 n, uint256 d, bool buy) private {
         if (tree.leaves[rank] == 0) ranks.push(rank);
         tree.insert(rank);
-        oracle[rank] = EligiblePrice.Ratio(n, d);
+        oracle[rank] = EligiblePrice.Ratio(uint128(n), uint128(d));
         EligiblePrice.refresh(tree, bounds, rank, oracle[rank], buy);
     }
 
@@ -33,7 +33,8 @@ contract EligiblePriceTest is FormalRefA {
                 exists = true;
             }
         }
-        (bool found, uint128 actual) = EligiblePrice.best(tree, bounds, EligiblePrice.Ratio(n, d), buy);
+        (bool found, uint128 actual) =
+            EligiblePrice.best(tree, bounds, EligiblePrice.Ratio(uint128(n), uint128(d)), buy);
         assertEq(found, exists);
         if (found) assertEq(actual, expected);
         _invariant(tree.root, buy, 0);
@@ -120,13 +121,13 @@ contract EligiblePriceTest is FormalRefA {
     }
 
     function test_fullWidthRatioComparison() public pure {
-        uint256 m = type(uint256).max;
+        uint128 m = type(uint128).max;
         assertTrue(EligiblePrice.le(EligiblePrice.Ratio(m - 1, m), EligiblePrice.Ratio(m, m)));
         assertFalse(EligiblePrice.le(EligiblePrice.Ratio(m, m - 1), EligiblePrice.Ratio(m, m)));
         assertTrue(EligiblePrice.le(EligiblePrice.Ratio(m, m), EligiblePrice.Ratio(1, 1)));
     }
 
-    function testFuzz_fullWidthComparison(uint256 a, uint256 b, uint256 c, uint256 d) public pure {
+    function testFuzz_fullWidthComparison(uint128 a, uint128 b, uint128 c, uint128 d) public pure {
         // Independent schoolbook multiplication in four 128-bit limbs, not mulmod.
         (uint256 ah, uint256 al) = _mul512(a, d);
         (uint256 bh, uint256 bl) = _mul512(c, b);

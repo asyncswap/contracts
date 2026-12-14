@@ -13,7 +13,6 @@ import {BalanceDelta, BalanceDeltaLibrary} from "v4-core/types/BalanceDelta.sol"
 import {SafeCast} from "v4-core/libraries/SafeCast.sol";
 import {TickMath} from "v4-core/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/libraries/StateLibrary.sol";
-import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {RadixPriceTree} from "@async-swap/libraries/RadixPriceTree.sol";
 import {TickBitmap} from "@async-swap/libraries/TickBitmap.sol";
 import {EligiblePrice} from "@async-swap/libraries/EligiblePrice.sol";
@@ -247,10 +246,10 @@ library AsyncMatching {
         (swapped, amountOut, tickBefore) =
             _swapAgainstPool(self.poolManager, key, info.zeroForOne, swapIn, hook, sqrtPriceLimitX96);
         // A swap stopped at the best book level pays the 0.01% on what it swapped; the book takes the rest.
-        if (swapped != swapIn) protocolFee = Math.mulDiv(protocolFee, swapped, swapIn, Math.Rounding.Ceil);
+        if (swapped != swapIn) protocolFee = AsyncFiller.mulDivUp(protocolFee, swapped, swapIn);
         consumed = swapped + protocolFee;
         amountOut -= _chargeFees(self, key, id, protocolFee, tickBefore, amountOut);
-        if (amountOut < Math.mulDiv(info.amountOutMin, consumed, info.amountIn, Math.Rounding.Ceil)) {
+        if (amountOut < AsyncFiller.mulDivUp(info.amountOutMin, consumed, info.amountIn)) {
             revert LimitPriceNotMet();
         }
     }
@@ -353,16 +352,16 @@ library AsyncMatching {
         pure
         returns (AsyncFiller.MatchAmounts memory amounts)
     {
-        // Both directions use the same maker/taker sizing. Cap affordability before mulDiv:
-        // its uncapped quotient could overflow even though the full maker amount fits.
+        // Both directions use the same maker/taker sizing. Cap affordability first:
+        // the uncapped quotient could exceed the maker's input.
         AsyncFiller.OrderInfo memory maker = restingBuy ? buy : sell;
         AsyncFiller.OrderInfo memory taker = restingBuy ? sell : buy;
         uint256 used = maker.amountOutMin != 0 && taker.amountIn >= maker.amountOutMin
             ? maker.amountIn
-            : Math.mulDiv(taker.amountIn, maker.amountIn, maker.amountOutMin);
+            : uint256(taker.amountIn) * maker.amountIn / maker.amountOutMin;
         if (used == 0) return amounts;
-        uint256 paid = Math.mulDiv(used, maker.amountOutMin, maker.amountIn, Math.Rounding.Ceil);
-        if (paid > taker.amountIn || used < Math.mulDiv(paid, taker.amountOutMin, taker.amountIn, Math.Rounding.Ceil)) {
+        uint256 paid = AsyncFiller.mulDivUp(used, maker.amountOutMin, maker.amountIn);
+        if (paid > taker.amountIn || used < AsyncFiller.mulDivUp(paid, taker.amountOutMin, taker.amountIn)) {
             return AsyncFiller.MatchAmounts(0, 0);
         }
         return restingBuy ? AsyncFiller.MatchAmounts(paid, used) : AsyncFiller.MatchAmounts(used, paid);
@@ -446,7 +445,7 @@ library AsyncMatching {
         // The unfilled input keeps the maker's own limit: price improvement on the filled part is
         // not credited against it. Rounding up never asks less than that limit, and leaves a
         // nonzero minimum for any nonzero remainder.
-        uint256 remainingMinimum = Math.mulDiv(info.amountOutMin, remainingInput, oldInput, Math.Rounding.Ceil);
+        uint256 remainingMinimum = AsyncFiller.mulDivUp(info.amountOutMin, remainingInput, oldInput);
 
         // The order closes when its input is used up, or when what is left is worth less than the
         // pool minimum by the order's own terms (no pool price involved); the caller then returns
@@ -461,17 +460,21 @@ library AsyncMatching {
             return remainingInput;
         }
 
-        info.amountIn = remainingInput;
-        info.amountOutMin = remainingMinimum;
-        info.priorityFee = uint64(unfilledPriorityFee);
         uint128 updatedPrice = AsyncFiller._priceKey(info.isBuy, info.zeroForOne, remainingInput, remainingMinimum);
         bool priceChanged = updatedPrice != info.price;
         if (priceChanged || unfilledPriorityFee != oldPriorityFee) {
+            // Remove first: the queue rank is derived from the bid and sequence.
             AsyncFiller._remove(self, book, params.id);
+            info.amountIn = uint128(remainingInput);
+            info.amountOutMin = uint128(remainingMinimum);
+            info.priorityFee = uint64(unfilledPriorityFee);
             info.price = updatedPrice;
             if (priceChanged) info.sequence = ++book.nextSequence;
             AsyncFiller._append(self, book, params.id);
         } else {
+            info.amountIn = uint128(remainingInput);
+            info.amountOutMin = uint128(remainingMinimum);
+            info.priorityFee = uint64(unfilledPriorityFee);
             AsyncFiller.refreshExactPrice(self, book, params.id);
         }
         return 0;
@@ -489,7 +492,7 @@ library AsyncMatching {
         // Every stored bid is escrowed; a zero remainder needs no settlement.
         uint256 oldPriorityFee = info.priorityFee;
         if (oldPriorityFee == 0) return 0;
-        uint256 filledPriorityFee = Math.mulDiv(oldPriorityFee, inputUsed, oldInput);
+        uint256 filledPriorityFee = uint256(oldPriorityFee) * inputUsed / oldInput;
         unfilledPriorityFee = oldPriorityFee - filledPriorityFee;
         // Credit only the share for input that filled. The final claim transfers are in
         // this unlock, so a failed settlement reverts all matching and credits.
@@ -520,7 +523,7 @@ library AsyncMatching {
     ///             <=>  floor(buyIn*sellIn / sellOut) >= buyOut   (sellOut, buyOut are nonzero).
     ///
     ///      An exact tie counts as a cross. With equal keys the quotient is on the order of
-    ///      `buyOut`, so the `mulDiv` cannot overflow for escrowable amounts.
+    ///      `buyOut`; 128-bit amounts keep the product within 256 bits.
     function _crosses(
         uint128 buyKey,
         uint128 sellKey,
@@ -528,6 +531,6 @@ library AsyncMatching {
         AsyncFiller.OrderInfo storage sell
     ) internal view returns (bool) {
         if (buyKey != sellKey) return buyKey > sellKey;
-        return Math.mulDiv(buy.amountIn, sell.amountIn, sell.amountOutMin) >= buy.amountOutMin;
+        return uint256(buy.amountIn) * sell.amountIn / sell.amountOutMin >= buy.amountOutMin;
     }
 }

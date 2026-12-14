@@ -5,6 +5,7 @@ import {HookUnlockBase} from "./HookUnlockBase.sol";
 import {AsyncFiller} from "@async-swap/libraries/AsyncFiller.sol";
 import {AsyncOrder} from "@async-swap/types/AsyncOrder.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {SafeCast} from "v4-core/libraries/SafeCast.sol";
 import {PoolId} from "v4-core/types/PoolId.sol";
 import {PoolIdLibrary, PoolKey} from "v4-core/types/PoolKey.sol";
 import {LPFeeLibrary} from "v4-core/libraries/LPFeeLibrary.sol";
@@ -30,10 +31,8 @@ contract AsyncSwapUpdatePriceFormalTest is HookUnlockBase {
         (o, id) = _placeOrder(alice, zeroForOne, bound(amountIn, 1, 50 ether), 1 ether);
     }
 
-    /// @dev Largest n for which the order's `_priceKey` mulDiv cannot overflow.
-    function _maxN(bool isBuy, uint256 amountIn) internal pure returns (uint256) {
-        return isBuy || amountIn >= 1e18 ? type(uint256).max : type(uint256).max / 1e18 * amountIn;
-    }
+    /// @dev Largest minimum an order can store.
+    uint256 constant MAX_N = type(uint128).max;
 
     /// @notice formal/Refinement/Swarm/AsyncSwapUpdatePrice.lean:72 — NotOrderOwner unless sender = owner; ZeroAmount if n = 0; OrderNotFound if stored amountIn = 0; else _remove, the mid writes, _append.
     function testFuzz_updatePrice_run(uint8 callerKind, uint256 n, bool exists, bool zeroForOne, uint256 amountIn)
@@ -43,7 +42,7 @@ contract AsyncSwapUpdatePriceFormalTest is HookUnlockBase {
         if (!exists) o.salt = bytes32(uint256(o.salt) + 1);
         address caller = callerKind % 3 == 0 ? alice : callerKind % 3 == 1 ? address(router) : bob;
         if (callerKind % 4 == 3) n = 0;
-        else n = bound(n, 0, _maxN(!zeroForOne, hook.asyncOrder(poolId, id)));
+        else n = bound(n, 0, MAX_N);
         vm.prank(caller);
         if (caller != alice) {
             vm.expectRevert(AsyncFiller.NotOrderOwner.selector);
@@ -59,6 +58,17 @@ contract AsyncSwapUpdatePriceFormalTest is HookUnlockBase {
             (, uint256 out) = hook.asyncOrderInfo(poolId, id);
             assertEq(out, n);
         }
+    }
+
+    /// @notice The owner repricing a live order past 128 bits reverts SafeCastOverflow and leaves the order as it was.
+    function testFuzz_updatePrice_rejectsOver128Bits(bool zeroForOne, uint256 amountIn, uint256 n) public {
+        (AsyncOrder memory o, bytes32 id) = _live(zeroForOne, amountIn);
+        bytes32[5] memory b = _orderWords(poolId, id);
+        n = bound(n, MAX_N + 1, type(uint256).max);
+        vm.prank(alice);
+        vm.expectRevert(SafeCast.SafeCastOverflow.selector);
+        hook.updatePrice(o, n);
+        assertEq(abi.encode(_orderWords(poolId, id)), abi.encode(b), "order unchanged");
     }
 
     /// @notice formal/Refinement/Swarm/AsyncSwapUpdatePrice.lean:92 — anyone but order.owner (executors included) reverts NotOrderOwner.
@@ -90,7 +100,7 @@ contract AsyncSwapUpdatePriceFormalTest is HookUnlockBase {
     function testFuzz_priceKey_ok(bool zeroForOne, uint256 amountIn, uint256 n) public {
         (AsyncOrder memory o, bytes32 id) = _live(zeroForOne, amountIn);
         uint256 stored = hook.asyncOrder(poolId, id);
-        n = bound(n, 1, _maxN(!zeroForOne, stored));
+        n = bound(n, 1, MAX_N);
         vm.prank(alice);
         hook.updatePrice(o, n);
         uint128 p = _price(id);
@@ -106,7 +116,7 @@ contract AsyncSwapUpdatePriceFormalTest is HookUnlockBase {
         }
         (AsyncOrder memory o, bytes32 id) = _live(zeroForOne, amountIn);
         uint256 stored = hook.asyncOrder(poolId, id);
-        n = bound(n, 1, _maxN(!zeroForOne, stored));
+        n = bound(n, 1, MAX_N);
         uint64 seq = _nextSequence(poolId);
         vm.prank(alice);
         hook.updatePrice(o, n);
@@ -120,7 +130,7 @@ contract AsyncSwapUpdatePriceFormalTest is HookUnlockBase {
     /// @notice formal/Refinement/Swarm/AsyncSwapUpdatePrice.lean:203 — repricing never changes the order's escrowed amountIn, owner, side, zeroForOne, priorityFee or escrow flag.
     function testFuzz_midState_order(bool zeroForOne, uint256 amountIn, uint256 n) public {
         (AsyncOrder memory o, bytes32 id) = _live(zeroForOne, amountIn);
-        n = bound(n, 1, _maxN(!zeroForOne, hook.asyncOrder(poolId, id)));
+        n = bound(n, 1, MAX_N);
         bytes32[5] memory b = _orderWords(poolId, id);
         (address mk, uint256 inB,,, bool isBuyB,,) = hook.orderBookOrder(poolId, id);
         vm.prank(alice);
@@ -130,11 +140,10 @@ contract AsyncSwapUpdatePriceFormalTest is HookUnlockBase {
         assertEq(mkA, mk);
         assertEq(inA, inB);
         assertEq(isBuyA, isBuyB);
-        assertEq(a[0], b[0], "owner word");
-        assertEq(a[1], b[1], "amountIn word");
-        uint256 sideMask = uint256(0xffff) << 128;
-        assertEq(uint256(a[3]) & sideMask, uint256(b[3]) & sideMask, "sides unchanged");
-        assertEq(uint64(uint256(a[4])), uint64(uint256(b[4])), "bid unchanged");
+        assertEq(uint160(uint256(a[0])), uint160(uint256(b[0])), "owner");
+        assertEq(uint128(uint256(a[1])), uint128(uint256(b[1])), "amountIn");
+        assertEq(uint256(a[2]) >> 240, uint256(b[2]) >> 240, "sides unchanged");
+        assertEq(uint64(uint256(a[2]) >> 128), uint64(uint256(b[2]) >> 128), "bid unchanged");
         assertEq(hook.asyncOrderPriorityFee(poolId, id), 100_000);
     }
 
@@ -211,7 +220,7 @@ contract AsyncSwapUpdatePriceFormalTest is HookUnlockBase {
         if (!exists) o.salt = bytes32(uint256(o.salt) ^ 2);
         if (asOwner) caller = alice;
         uint256 stored = hook.asyncOrder(poolId, id);
-        n = bound(n, 0, _maxN(!zeroForOne, stored));
+        n = bound(n, 0, MAX_N);
         uint64 seq = _nextSequence(poolId);
         uint256 c0 = _claims(address(hook), currency0) + _claims(address(hook), currency1);
         vm.prank(caller);

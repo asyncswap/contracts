@@ -5,11 +5,14 @@ import {FormalRefA, RadixPriceTreeHarness} from "./FormalHarnessesA.sol";
 import {RadixPriceTree} from "@async-swap/libraries/RadixPriceTree.sol";
 
 /// @notice Bytecode checks of `formal/Refinement/Swarm/AsyncSwapRemove.lean`: the real
-///         `RadixPriceTree.remove` on a harness tree. The theorems hold for any tree, so besides valid trees
-///         built with `insert`, the tests use arbitrary 8-node trees (ids 0..7, fuzzed links, aliasing
-///         allowed) and compare the result field by field with the Lean `removeTree` written out below.
+///         `RadixPriceTree.remove` on a harness tree. The trees are valid ones, built with up to 8 fuzzed
+///         inserts and some removals (so released ids are present), and the result is compared node by node
+///         with `removeTree`, written out below. The Lean model still keeps released ids in an array and
+///         leaves freed nodes as they were; here each freed node's `parent` links the id freed before it.
 contract AsyncSwapRemoveFormalTest is FormalRefA {
-    uint256 constant N = 8;
+    uint256 constant MAX_PRICES = 8;
+    /// @dev Ids 0 .. 2 * MAX_PRICES - 1 cover every node of such a tree.
+    uint256 constant N = 2 * MAX_PRICES;
 
     RadixPriceTreeHarness h;
 
@@ -24,35 +27,29 @@ contract AsyncSwapRemoveFormalTest is FormalRefA {
         h = new RadixPriceTreeHarness();
     }
 
-    function _node(uint256 seed) internal pure returns (RadixPriceTree.Node memory n) {
-        n.parent = uint32(seed % N);
-        n.left = uint32((seed >> 8) % N);
-        n.right = uint32((seed >> 16) % N);
-        n.price = uint128(seed >> 24);
-        n.bit = uint8(seed >> 152);
-        n.leaf = (seed >> 160) & 1 == 1;
+    /// @dev Inserts `prices`, removes up to 3 of them, and returns the prices still present.
+    function _build(uint128[MAX_PRICES] memory prices, uint8 removals) internal returns (uint128[] memory live) {
+        live = new uint128[](MAX_PRICES);
+        uint256 n;
+        for (uint256 i; i < MAX_PRICES; ++i) {
+            if (h.insert(prices[i])) live[n++] = prices[i];
+        }
+        for (uint256 i; i < removals % 4 && n > 1; ++i) {
+            h.remove(live[--n]);
+        }
+        assembly ("memory-safe") {
+            mstore(live, n)
+        }
     }
 
-    /// @dev Writes an arbitrary 8-node tree; `leaves[price] = leafId`.
-    function _craft(
-        uint256[N] memory seeds,
-        uint32 root,
-        uint32 leafId,
-        uint128 price,
-        uint32[] memory free,
-        uint32 next
-    ) internal returns (Snap memory s) {
-        s.root = root % uint32(N);
-        s.next = next;
-        s.free = free;
+    function _snap() internal view returns (Snap memory s) {
+        s.root = h.root();
+        s.next = h.nextNodeId();
+        s.free = h.freeIds();
+        assertLt(s.next, N, "every id is in the snapshot");
         for (uint256 i; i < N; ++i) {
-            s.nodes[i] = _node(seeds[i]);
-            h.setNode(uint32(i), s.nodes[i]);
+            s.nodes[i] = h.node(uint32(i));
         }
-        h.setRoot(s.root);
-        h.setNextNodeId(next);
-        h.setFreeIds(free);
-        h.setLeaf(price, leafId);
     }
 
     function _push(uint32[] memory a, uint32 x) internal pure returns (uint32[] memory b) {
@@ -64,10 +61,11 @@ contract AsyncSwapRemoveFormalTest is FormalRefA {
     }
 
     function _freeTree(Snap memory t, uint32 id) internal pure {
+        t.nodes[id].parent = _last(t.free);
         t.free = _push(t.free, id);
     }
 
-    /// @dev `removeTree t price` from AsyncSwapRemove.lean, with `leafId = t.leaves price` (nonzero, < N).
+    /// @dev `removeTree t price` from AsyncSwapRemove.lean with linked released ids; `leafId = t.leaves price`.
     function _removeTree(Snap memory t, uint32 leafId) internal pure {
         if (leafId == t.root) {
             t.root = 0;
@@ -91,26 +89,22 @@ contract AsyncSwapRemoveFormalTest is FormalRefA {
         for (uint256 i; i < N; ++i) {
             assertEq(abi.encode(h.node(uint32(i))), abi.encode(t.nodes[i]), "node");
         }
-        uint32[] memory got = h.freeIds();
-        assertEq(got.length, t.free.length, "freeIds length");
-        for (uint256 i; i < got.length; ++i) {
-            assertEq(got[i], t.free[i], "freeIds entry");
-        }
+        assertEq(abi.encode(h.freeIds()), abi.encode(t.free), "freeIds");
     }
 
     /// @notice formal/Refinement/Swarm/AsyncSwapRemove.lean:48 — reverts PriceLevelMissing iff leaves[price] = 0,
     ///         otherwise returns and writes back exactly removeTree(tree, price).
     function testFuzz_remove_run(
-        uint256[N] memory seeds,
-        uint32 root,
-        uint32 leafId,
-        uint128 price,
-        uint32[] memory free,
-        uint32 next,
+        uint128[MAX_PRICES] memory prices,
+        uint8 removals,
+        uint256 pick,
+        uint128 absent,
         bool missing
     ) public {
-        leafId = missing ? 0 : leafId % uint32(N);
-        Snap memory s = _craft(seeds, root, leafId, price, free, next);
+        uint128[] memory live = _build(prices, removals);
+        uint128 price = missing ? absent : live[pick % live.length];
+        uint32 leafId = h.leaf(price);
+        Snap memory s = _snap();
         if (leafId == 0) {
             vm.expectRevert(RadixPriceTree.PriceLevelMissing.selector);
             h.remove(price);
@@ -125,28 +119,32 @@ contract AsyncSwapRemoveFormalTest is FormalRefA {
     /// @notice formal/Refinement/Swarm/AsyncSwapRemove.lean:104 — the only revert is PriceLevelMissing, exactly
     ///         when leaves[price] = 0.
     function testFuzz_remove_reverts_iff(
-        uint256[N] memory seeds,
-        uint32 root,
-        uint32 leafId,
-        uint128 price,
+        uint128[MAX_PRICES] memory prices,
+        uint8 removals,
+        uint256 pick,
+        uint128 absent,
         bool missing
     ) public {
-        if (missing) leafId = 0;
-        else leafId = leafId % uint32(N);
-        _craft(seeds, root, leafId, price, new uint32[](0), 0);
+        uint128[] memory live = _build(prices, removals);
+        uint128 price = missing ? absent : live[pick % live.length];
+        bool present = h.leaf(price) != 0;
         (bool ok, bytes memory ret) = address(h).call(abi.encodeCall(h.remove, (price)));
-        assertEq(!ok, leafId == 0, "reverts iff leaves[price] = 0");
+        assertEq(ok, present, "reverts iff leaves[price] = 0");
         if (!ok) assertEq(ret, abi.encodeWithSelector(RadixPriceTree.PriceLevelMissing.selector));
     }
 
-    /// @notice formal/Refinement/Swarm/AsyncSwapRemove.lean:115 — succeeds whenever the price is present
-    ///         (any tree shape), writing removeTree.
-    function testFuzz_remove_ok(uint256[N] memory seeds, uint32 root, uint32 leafId, uint128 price) public {
-        leafId = 1 + leafId % uint32(N - 1);
-        Snap memory s = _craft(seeds, root, leafId, price, new uint32[](0), 3);
-        h.remove(price);
-        _removeTree(s, leafId);
-        _assertTree(s);
+    /// @notice formal/Refinement/Swarm/AsyncSwapRemove.lean:115 — succeeds whenever the price is present, down to
+    ///         the empty tree, writing removeTree each time.
+    function testFuzz_remove_ok(uint128[MAX_PRICES] memory prices, uint8 removals) public {
+        uint128[] memory live = _build(prices, removals);
+        for (uint256 i; i < live.length; ++i) {
+            Snap memory s = _snap();
+            uint32 leafId = h.leaf(live[i]);
+            h.remove(live[i]);
+            _removeTree(s, leafId);
+            _assertTree(s);
+        }
+        assertEq(h.root(), 0, "empty");
     }
 
     /// @notice formal/Refinement/Swarm/AsyncSwapRemove.lean:115 — remove_ok on valid trees built by insert:
@@ -166,29 +164,25 @@ contract AsyncSwapRemoveFormalTest is FormalRefA {
     /// @notice formal/Refinement/Swarm/AsyncSwapRemove.lean:126 — on success only the tree is written:
     ///         leaves[price] cleared, other leaves and nextNodeId unchanged, freeIds gets [leaf] (leaf was the
     ///         root) or [branch, leaf] appended.
-    function testFuzz_remove_footprint(
-        uint256[N] memory seeds,
-        uint32 root,
-        uint32 leafId,
-        uint128 price,
-        uint128 otherPrice,
-        uint32 otherLeaf,
-        uint32[] memory free,
-        uint32 next
-    ) public {
-        vm.assume(price != otherPrice);
-        leafId = 1 + leafId % uint32(N - 1);
-        Snap memory s = _craft(seeds, root, leafId, price, free, next);
-        h.setLeaf(otherPrice, otherLeaf);
-        uint32 branchId = s.nodes[leafId].parent;
-        bool wasRoot = leafId == s.root;
+    function testFuzz_remove_footprint(uint128[MAX_PRICES] memory prices, uint8 removals, uint256 pick) public {
+        uint128[] memory live = _build(prices, removals);
+        uint128 price = live[pick % live.length];
+        uint32[] memory leaves = new uint32[](live.length);
+        for (uint256 i; i < live.length; ++i) {
+            leaves[i] = h.leaf(live[i]);
+        }
+        uint32 leafId = h.leaf(price);
+        uint32 branchId = h.node(leafId).parent;
+        bool wasRoot = leafId == h.root();
+        uint32[] memory free = h.freeIds();
+        uint32 next = h.nextNodeId();
         h.remove(price);
-        assertEq(h.leaf(price), 0, "leaves[price] cleared");
-        assertEq(h.leaf(otherPrice), otherLeaf, "other leaves unchanged");
+        for (uint256 i; i < live.length; ++i) {
+            assertEq(h.leaf(live[i]), live[i] == price ? 0 : leaves[i], "only leaves[price] cleared");
+        }
         assertEq(h.nextNodeId(), next, "nextNodeId unchanged");
-        uint32[] memory got = h.freeIds();
         uint32[] memory want = wasRoot ? _push(free, leafId) : _push(_push(free, branchId), leafId);
-        assertEq(abi.encode(got), abi.encode(want), "freeIds");
+        assertEq(abi.encode(h.freeIds()), abi.encode(want), "freeIds");
         assertEq(h.sentinel(), 0x5e17, "nothing outside the tree");
     }
 }

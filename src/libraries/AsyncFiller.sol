@@ -5,6 +5,7 @@ import {AsyncOrder} from "@async-swap/types/AsyncOrder.sol";
 import {CurrencySettler} from "@async-swap/libraries/CurrencySettler.sol";
 import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
 import {Currency} from "v4-core/types/Currency.sol";
+import {SafeCast} from "v4-core/libraries/SafeCast.sol";
 import {PoolId} from "v4-core/types/PoolId.sol";
 import {PoolIdLibrary, PoolKey} from "v4-core/types/PoolKey.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -24,6 +25,7 @@ import {TickPrice} from "@async-swap/libraries/TickPrice.sol";
 ///         into this library; the executor is checked here, and PM settlement targets the actor.
 library AsyncFiller {
     using CurrencySettler for Currency;
+    using SafeCast for uint256;
     using PoolIdLibrary for PoolKey;
     using RadixPriceTree for RadixPriceTree.Tree;
     using TickBitmap for TickBitmap.Tree;
@@ -40,26 +42,29 @@ library AsyncFiller {
 
     /// @notice Open-order record. Filler fills are full-order; direct matches can reduce it
     ///         partially while keeping the remaining input in escrow.
+    /// @dev Three storage slots; reorder only with the packing in mind. The priority-queue rank is not stored: it is
+    ///      `_priorityKey(priorityFee, sequence)`, so an order must leave the queue (`_remove`) before either changes.
     struct OrderInfo {
+        // slot 0
         address owner;
-        uint256 amountIn;
-        uint256 amountOutMin;
-        uint128 price;
-        bool isBuy;
-        bool zeroForOne;
         uint64 sequence;
         /// @dev Maker reprices so far; signed reprices commit to it (`OrderSignatures.hashUpdatePrice`).
         uint32 reprices;
+        // slot 1
+        uint128 amountIn;
+        uint128 amountOutMin;
+        // slot 2
+        uint128 price;
         /// @dev The bid, escrowed as hook claims since the order was created.
         uint64 priorityFee;
-        uint128 priorityKey;
-        /// @dev Immutable settlement age; repricing only resets queue sequence.
-        uint64 createdSequence;
+        /// @dev Immutable settlement age; repricing only resets queue sequence. 2^48 orders per pool is out of reach.
+        uint48 createdSequence;
+        bool isBuy;
+        bool zeroForOne;
     }
 
     /// @dev Orders at one price, highest bid first, then earliest.
     struct PriceLevel {
-        uint32 orderCount;
         RadixPriceTree.Tree priorityOrders;
         mapping(uint128 priorityKey => bytes32 orderId) priorityOrderIds;
         mapping(uint32 nodeId => EligiblePrice.Ratio) exactBounds;
@@ -169,16 +174,15 @@ library AsyncFiller {
         uint64 sequence = ++book.nextSequence;
         self.orders[id] = OrderInfo({
             owner: owner,
-            amountIn: amountIn,
-            amountOutMin: amountOutMin,
+            amountIn: amountIn.toUint128(),
+            amountOutMin: amountOutMin.toUint128(),
             price: price,
             isBuy: isBuy,
             zeroForOne: zeroForOne,
             sequence: sequence,
             reprices: 0,
             priorityFee: uint64(priorityFee),
-            priorityKey: _priorityKey(uint64(priorityFee), sequence),
-            createdSequence: sequence
+            createdSequence: uint48(sequence)
         });
         _append(self, book, id);
     }
@@ -186,7 +190,13 @@ library AsyncFiller {
     /// @notice The protocol's 0.02% of a payment, rounded up. Each side of a trade receives its
     ///         proceeds less this fee, so a maker receives at least `amountOutMin` minus 0.02%.
     function tradeFee(uint256 amount) internal pure returns (uint256) {
-        return Math.mulDiv(amount, TRADE_FEE_BPS, 10_000, Math.Rounding.Ceil);
+        return Math.ceilDiv(amount * TRADE_FEE_BPS, 10_000);
+    }
+
+    /// @dev a * b / c, rounded up. Amounts are 128-bit (`OrderInfo`), so the product fits in 256 bits; checked
+    ///      arithmetic reverts on any misuse.
+    function mulDivUp(uint256 a, uint256 b, uint256 c) internal pure returns (uint256) {
+        return Math.ceilDiv(a * b, c);
     }
 
     /// @notice The least bid for an order worth `notional` numeraire units: $0.10, or 0.1% of the
@@ -258,7 +268,7 @@ library AsyncFiller {
         (bool hasTail, uint128 lowestKey) = priceLevel.priorityOrders.best(false);
         head = hasHead ? priceLevel.priorityOrderIds[highestKey] : bytes32(0);
         tail = hasTail ? priceLevel.priorityOrderIds[lowestKey] : bytes32(0);
-        return (head, tail, priceLevel.orderCount);
+        return (head, tail, priceLevel.priorityOrders.size);
     }
 
     function bestAtPrice(Book storage book, bool isBuy, uint128 price) internal view returns (bytes32 id) {
@@ -288,7 +298,7 @@ library AsyncFiller {
             if (newAmountOutMin > old && info.priorityFee < required) revert PriorityFeeTooSmall();
         }
         _remove(self, book, id);
-        info.amountOutMin = newAmountOutMin;
+        info.amountOutMin = newAmountOutMin.toUint128();
         info.price = _priceKey(info.isBuy, info.zeroForOne, info.amountIn, newAmountOutMin);
         // A maker price update re-enters the queue with fresh time priority.
         info.sequence = ++book.nextSequence;
@@ -462,35 +472,36 @@ library AsyncFiller {
     function _append(State storage self, Book storage book, bytes32 id) internal {
         OrderInfo storage order = self.orders[id];
         PriceLevel storage priceLevel = order.isBuy ? book.bidLevels[order.price] : book.askLevels[order.price];
-        if (priceLevel.orderCount == 0) {
+        if (priceLevel.priorityOrders.size == 0) {
             if (order.isBuy) book.bids.insert(order.price);
             else book.asks.insert(order.price);
         }
-        order.priorityKey = _priorityKey(order.priorityFee, order.sequence);
-        priceLevel.priorityOrders.insert(order.priorityKey);
+        uint128 rank = _priorityKey(order.priorityFee, order.sequence);
+        priceLevel.priorityOrders.insert(rank);
         refreshExactPrice(self, book, id);
-        priceLevel.priorityOrderIds[order.priorityKey] = id;
-        ++priceLevel.orderCount;
+        priceLevel.priorityOrderIds[rank] = id;
+        ++priceLevel.priorityOrders.size;
         ++book.openOrderCount;
     }
 
     function _remove(State storage self, Book storage book, bytes32 id) internal {
         OrderInfo storage order = self.orders[id];
         PriceLevel storage priceLevel = order.isBuy ? book.bidLevels[order.price] : book.askLevels[order.price];
-        EligiblePrice.remove(priceLevel.priorityOrders, priceLevel.exactBounds, order.priorityKey, order.isBuy);
-        delete priceLevel.priorityOrderIds[order.priorityKey];
-        --priceLevel.orderCount;
+        uint128 rank = _priorityKey(order.priorityFee, order.sequence);
+        EligiblePrice.remove(priceLevel.priorityOrders, priceLevel.exactBounds, rank, order.isBuy);
+        delete priceLevel.priorityOrderIds[rank];
+        --priceLevel.priorityOrders.size;
         --book.openOrderCount;
-        if (priceLevel.orderCount == 0) {
+        if (priceLevel.priorityOrders.size == 0) {
             // The emptied level is left in place: its tree is empty (root 0). Deleting it would also
-            // clear the tree's `freeIds`, a cost that grows with the level's historical peak; kept,
+            // clear the tree's list of released ids; kept,
             // those ids are reused at this price.
             if (order.isBuy) book.bids.remove(order.price);
             else book.asks.remove(order.price);
         }
     }
 
-    function _priorityKey(uint64 priorityFee, uint64 sequence) private pure returns (uint128) {
+    function _priorityKey(uint64 priorityFee, uint64 sequence) internal pure returns (uint128) {
         return (uint128(priorityFee) << 64) | uint128(type(uint64).max - sequence);
     }
 
@@ -498,7 +509,13 @@ library AsyncFiller {
     function refreshExactPrice(State storage self, Book storage book, bytes32 id) internal {
         OrderInfo storage order = self.orders[id];
         PriceLevel storage l = order.isBuy ? book.bidLevels[order.price] : book.askLevels[order.price];
-        EligiblePrice.refresh(l.priorityOrders, l.exactBounds, order.priorityKey, exactPrice(order), order.isBuy);
+        EligiblePrice.refresh(
+            l.priorityOrders,
+            l.exactBounds,
+            _priorityKey(order.priorityFee, order.sequence),
+            exactPrice(order),
+            order.isBuy
+        );
     }
 
     function exactPrice(OrderInfo storage order) internal view returns (EligiblePrice.Ratio memory) {

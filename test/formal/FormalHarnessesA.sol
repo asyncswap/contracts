@@ -42,8 +42,16 @@ contract RadixPriceTreeHarness {
         return tree.nextNodeId;
     }
 
-    function freeIds() external view returns (uint32[] memory) {
-        return tree.freeIds;
+    /// @dev Released ids, oldest first: the list runs from `freeHead` through `Node.parent`.
+    function freeIds() external view returns (uint32[] memory ids) {
+        uint256 n;
+        for (uint32 id = tree.freeHead; id != 0; id = tree.nodes[id].parent) {
+            ++n;
+        }
+        ids = new uint32[](n);
+        for (uint32 id = tree.freeHead; id != 0; id = tree.nodes[id].parent) {
+            ids[--n] = id;
+        }
     }
 
     function node(uint32 id) external view returns (RadixPriceTree.Node memory) {
@@ -63,7 +71,12 @@ contract RadixPriceTreeHarness {
     }
 
     function setFreeIds(uint32[] calldata ids) external {
-        tree.freeIds = ids;
+        uint32 head;
+        for (uint256 i; i < ids.length; ++i) {
+            tree.nodes[ids[i]].parent = head;
+            head = ids[i];
+        }
+        tree.freeHead = head;
     }
 
     function setNode(uint32 id, RadixPriceTree.Node calldata n) external {
@@ -100,6 +113,14 @@ contract AsyncBookHarness {
         assembly {
             s := o.slot
         }
+    }
+
+    /// @dev The rank `id` is queued under, read from its level's index (the order does not store it).
+    function queueRank(bytes32 id) external view returns (uint128 rank) {
+        AsyncFiller.OrderInfo storage o = st.orders[id];
+        AsyncFiller.PriceLevel storage l = o.isBuy ? book.bidLevels[o.price] : book.askLevels[o.price];
+        (, rank) = RadixPriceTree.best(l.priorityOrders, true);
+        require(l.priorityOrderIds[rank] == id, "not the level's best order");
     }
 
     function append(bytes32 id) external {
@@ -160,6 +181,27 @@ abstract contract FormalRefA is Test {
             if ((v >> i) & 1 == 1) return uint8(i);
         }
         return 0;
+    }
+
+    /// @dev A released-id list the tree can hold: up to 16 of `ids`, distinct and nonzero, without `x` or `y`.
+    function _validFree(uint32[] memory ids, uint32 x, uint32 y) internal pure returns (uint32[] memory out) {
+        out = new uint32[](ids.length < 16 ? ids.length : 16);
+        uint256 n;
+        for (uint256 i; i < ids.length && n < out.length; ++i) {
+            bool skip = ids[i] == 0 || ids[i] == x || ids[i] == y;
+            for (uint256 j; j < n && !skip; ++j) {
+                skip = out[j] == ids[i];
+            }
+            if (!skip) out[n++] = ids[i];
+        }
+        assembly ("memory-safe") {
+            mstore(out, n)
+        }
+    }
+
+    /// @dev The newest id of a released-id list (its head), 0 when empty.
+    function _last(uint32[] memory ids) internal pure returns (uint32) {
+        return ids.length == 0 ? 0 : ids[ids.length - 1];
     }
 
     function _panic(uint256 code) internal pure returns (bytes memory) {

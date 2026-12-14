@@ -134,8 +134,16 @@ contract RadixTreeHarnessB {
         return tree.nextNodeId;
     }
 
-    function freeIds() external view returns (uint32[] memory) {
-        return tree.freeIds;
+    /// @dev Released ids, oldest first: the list runs from `freeHead` through `Node.parent`.
+    function freeIds() external view returns (uint32[] memory ids) {
+        uint256 n;
+        for (uint32 id = tree.freeHead; id != 0; id = tree.nodes[id].parent) {
+            ++n;
+        }
+        ids = new uint32[](n);
+        for (uint32 id = tree.freeHead; id != 0; id = tree.nodes[id].parent) {
+            ids[--n] = id;
+        }
     }
 
     function node(uint32 id) external view returns (RadixPriceTree.Node memory) {

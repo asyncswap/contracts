@@ -38,7 +38,7 @@ contract AsyncSwapInsertFormalTest is FormalRefA {
         public
     {
         vm.assume(price != otherPrice);
-        h.setFreeIds(free);
+        h.setFreeIds(_validFree(free, 0, 0));
         h.setNextNodeId(next);
         h.setLeaf(otherPrice, otherLeaf);
         vm.assume(!_wouldOverflow());
@@ -93,6 +93,7 @@ contract AsyncSwapInsertFormalTest is FormalRefA {
     function testFuzz_insert_empty(uint32[] memory free, uint32 next, uint128 price, RadixPriceTree.Node memory pre)
         public
     {
+        free = _validFree(free, 0, 0);
         h.setFreeIds(free);
         h.setNextNodeId(next);
         vm.assume(!_wouldOverflow());
@@ -100,6 +101,8 @@ contract AsyncSwapInsertFormalTest is FormalRefA {
         unchecked {
             a = free.length != 0 ? free[free.length - 1] : next + 1;
         }
+        // A released id keeps its link to the one released before it.
+        if (free.length != 0) pre.parent = free.length > 1 ? free[free.length - 2] : 0;
         h.setNode(a, pre);
         assertTrue(h.insert(price));
         assertEq(h.root(), a, "root := a");

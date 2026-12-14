@@ -39,6 +39,7 @@ contract AsyncSwapNewNodeFormalTest is FormalRefA {
     /// @notice formal/Refinement/Swarm/AsyncSwapNewNode.lean:23 — with a non-empty free list it returns the
     ///         last free id and only drops it from the list.
     function testFuzz_newNode_run_free(uint32[] memory free, uint32 next, uint128 price) public {
+        free = _validFree(free, 0, 0);
         vm.assume(free.length != 0);
         _setState(free, next);
         assertTrue(h.insert(price));
@@ -74,7 +75,7 @@ contract AsyncSwapNewNodeFormalTest is FormalRefA {
         public
     {
         if (atMax) next = type(uint32).max;
-        if (noFree) free = new uint32[](0);
+        free = noFree ? new uint32[](0) : _validFree(free, 0, 0);
         _setState(free, next);
         bool expectRevert = free.length == 0 && next == type(uint32).max;
         (bool ok, bytes memory ret) = address(h).call(abi.encodeCall(h.insert, (price)));
@@ -94,7 +95,10 @@ contract AsyncSwapNewNodeFormalTest is FormalRefA {
         RadixPriceTree.Node memory pre,
         bool noFree
     ) public {
-        if (noFree) free = new uint32[](0);
+        free = noFree ? new uint32[](0) : _validFree(free, 0, 0);
+        unchecked {
+            free = _validFree(free, _last(free) + 1, 0); // that id is the unrelated node below
+        }
         vm.assume(price != otherPrice);
         _setState(free, next);
         uint32 expectedId;
@@ -103,6 +107,8 @@ contract AsyncSwapNewNodeFormalTest is FormalRefA {
         }
         vm.assume(free.length != 0 || expectedId != 0);
         // Pre-existing contents at the id `_newNode` will hand out, and an unrelated node and leaf entry.
+        // A released id keeps its link to the one released before it.
+        if (free.length != 0) pre.parent = free.length > 1 ? free[free.length - 2] : 0;
         h.setNode(expectedId, pre);
         RadixPriceTree.Node memory unrelated =
             RadixPriceTree.Node({parent: 7, left: 8, right: 9, price: 10, bit: 11, leaf: true});

@@ -29,7 +29,7 @@ contract AsyncSwapPriorityKeyFormalTest is FormalRefA {
         o.priorityFee = fee;
         h.setOrder(id, o);
         h.append(id);
-        return h.order(id).priorityKey;
+        return h.queueRank(id);
     }
 
     /// @notice formal/Refinement/Swarm/AsyncSwapPriorityKey.lean:25 — for sequence <= 2^64 - 1 (every uint64) it

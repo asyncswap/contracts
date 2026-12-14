@@ -124,18 +124,25 @@ abstract contract FormalMatchD is HookUnlockBase {
 
     function _info(PoolId pid, bytes32 id) internal view returns (AsyncFiller.OrderInfo memory o) {
         bytes32[5] memory w = _orderWords(pid, id);
-        o.owner = address(uint160(uint256(w[0])));
-        o.amountIn = uint256(w[1]);
-        o.amountOutMin = uint256(w[2]);
-        uint256 w3 = uint256(w[3]);
-        o.price = uint128(w3);
-        o.isBuy = (w3 >> 128) & 0xff != 0;
-        o.zeroForOne = (w3 >> 136) & 0xff != 0;
-        o.sequence = uint64(w3 >> 144);
-        uint256 w4 = uint256(w[4]);
-        o.priorityFee = uint64(w4);
-        o.priorityKey = uint128(w4 >> 64);
-        o.createdSequence = uint64(w4 >> 192);
+        uint256 w0 = uint256(w[0]);
+        o.owner = address(uint160(w0));
+        o.sequence = uint64(w0 >> 160);
+        o.reprices = uint32(w0 >> 224);
+        uint256 w1 = uint256(w[1]);
+        o.amountIn = uint128(w1);
+        o.amountOutMin = uint128(w1 >> 128);
+        uint256 w2 = uint256(w[2]);
+        o.price = uint128(w2);
+        o.priorityFee = uint64(w2 >> 128);
+        o.createdSequence = uint48(w2 >> 192);
+        o.isBuy = (w2 >> 240) & 0xff != 0;
+        o.zeroForOne = (w2 >> 248) & 0xff != 0;
+    }
+
+    /// @dev Overwrite `orders[id].amountIn` and `orders[id].amountOutMin` (slot 1).
+    function _storeAmounts(PoolId pid, bytes32 id, uint256 amountIn, uint256 amountOutMin) internal {
+        assertTrue(amountIn <= type(uint128).max && amountOutMin <= type(uint128).max, "amounts fit their fields");
+        _storeWord(pid, id, 1, amountIn | (amountOutMin << 128));
     }
 
     function _storeWord(PoolId pid, bytes32 id, uint256 i, uint256 v) internal {
@@ -144,7 +151,7 @@ abstract contract FormalMatchD is HookUnlockBase {
 
     function _isEmpty(AsyncFiller.OrderInfo memory o) internal pure returns (bool) {
         return o.owner == address(0) && o.amountIn == 0 && o.amountOutMin == 0 && o.price == 0 && !o.isBuy
-            && !o.zeroForOne && o.sequence == 0 && o.priorityFee == 0 && o.priorityKey == 0;
+            && !o.zeroForOne && o.sequence == 0 && o.priorityFee == 0;
     }
 
     /// @dev Every bid is escrowed when its order is created.
@@ -275,10 +282,8 @@ abstract contract FormalMatchD is HookUnlockBase {
             // Arbitrary stored state: keep the book (crossed keys) and the escrow, rewrite the
             // amounts (amountIn within the escrow, any positive amountOutMin).
             uint256 h = uint256(keccak256(abi.encode(s, "rewrite")));
-            _storeWord(c.pid, c.sellId, 1, 1 + (h % c.a));
-            _storeWord(c.pid, c.sellId, 2, _amt(h >> 1));
-            _storeWord(c.pid, c.buyId, 1, 1 + ((h >> 2) % c.Q));
-            _storeWord(c.pid, c.buyId, 2, _amt(h >> 3));
+            _storeAmounts(c.pid, c.sellId, 1 + (h % c.a), _amt(h >> 1));
+            _storeAmounts(c.pid, c.buyId, 1 + ((h >> 2) % c.Q), _amt(h >> 3));
         }
     }
 
@@ -290,7 +295,7 @@ abstract contract FormalMatchD is HookUnlockBase {
         returns (bool)
     {
         if (buy.price != sell.price) return buy.price > sell.price;
-        return buy.amountIn * sell.amountIn >= sell.amountOutMin * buy.amountOutMin;
+        return uint256(buy.amountIn) * sell.amountIn >= uint256(sell.amountOutMin) * buy.amountOutMin;
     }
 
     function _matchCalls(PoolKey memory k) internal view returns (Call[] memory) {
@@ -559,10 +564,14 @@ abstract contract FormalMatchD is HookUnlockBase {
             assertEq(o1.sequence, o0.sequence, "sequence kept");
         }
         if (!rekey) {
-            assertEq(o1.priorityKey, o0.priorityKey, "not re-keyed: priorityKey kept");
+            assertEq(
+                AsyncFiller._priorityKey(o1.priorityFee, o1.sequence),
+                AsyncFiller._priorityKey(o0.priorityFee, o0.sequence),
+                "not re-keyed: priorityKey kept"
+            );
         } else if (c.pf) {
             assertEq(
-                o1.priorityKey,
+                AsyncFiller._priorityKey(o1.priorityFee, o1.sequence),
                 (uint128(u) << 64) | uint128(type(uint64).max - o1.sequence),
                 "re-appended with the earned priority key"
             );
@@ -600,10 +609,10 @@ abstract contract FormalMatchD is HookUnlockBase {
         assertEq(r.nextSeq1, seq, "book.nextSequence: one increment per moved price");
     }
 
-    /// @dev `orders[id].isBuy` (byte 16 of word 3) overwritten.
+    /// @dev `orders[id].isBuy` (byte 30 of word 2) overwritten.
     function _storeIsBuy(PoolId pid, bytes32 id, bool isBuy) internal {
-        uint256 w3 = uint256(_loadHook(bytes32(_orderSlot(pid, id) + 3)));
-        _storeWord(pid, id, 3, (w3 & ~(uint256(0xff) << 128)) | ((isBuy ? uint256(1) : 0) << 128));
+        uint256 w2 = uint256(_loadHook(bytes32(_orderSlot(pid, id) + 2)));
+        _storeWord(pid, id, 2, (w2 & ~(uint256(0xff) << 240)) | ((isBuy ? uint256(1) : 0) << 240));
     }
 
     /// @dev Make the pair a `_matchPair` skip: 0 buy empty, 1 sell empty, 2 sell marked as a buy,
@@ -611,8 +620,8 @@ abstract contract FormalMatchD is HookUnlockBase {
     /// @dev Empty one order of the pair. Same-side pairs are not a skip case: `_matchPair` takes the
     ///      buy from the bid tree and the sell from the ask tree, so their sides are fixed.
     function _makeSkip(Case memory c, uint256 mode) internal {
-        if (mode % 2 == 0) _storeWord(c.pid, c.buyId, 1, 0);
-        else _storeWord(c.pid, c.sellId, 1, 0);
+        if (mode % 2 == 0) _storeAmounts(c.pid, c.buyId, 0, _info(c.pid, c.buyId).amountOutMin);
+        else _storeAmounts(c.pid, c.sellId, 0, _info(c.pid, c.sellId).amountOutMin);
     }
 
     /// @dev Strictly ordered keys (bid > ask): `_crosses` returns without reading the amounts, so

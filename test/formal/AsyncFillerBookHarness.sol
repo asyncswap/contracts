@@ -61,7 +61,7 @@ contract AsyncFillerBookHarness {
 
     function setLevel(bytes32 pid, bool isBuy, uint128 price, bytes32, bytes32, uint32 count) external {
         AsyncFiller.PriceLevel storage l = isBuy ? books[pid].bidLevels[price] : books[pid].askLevels[price];
-        l.orderCount = count;
+        l.priorityOrders.size = count;
     }
 
     function setPriorityOrderId(bytes32 pid, bool isBuy, uint128 price, uint128 k, bytes32 id) external {

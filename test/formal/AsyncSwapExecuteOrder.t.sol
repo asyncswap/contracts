@@ -219,12 +219,11 @@ contract AsyncSwapExecuteOrderFormalTest is HookUnlockBase {
     }
 
     /// @notice formal/Refinement/Swarm/AsyncSwapExecuteOrder.lean:256 — native output: m + pf(m) overflowing uint256 panics 0x11.
-    ///         With pf = 0 the sum can no longer overflow, so a huge m now reaches the ledger check and reverts
+    ///         With pf = 0 the sum can no longer overflow, so the largest m (amounts are 128-bit) reaches the ledger check and reverts
     ///         UnaccountedNativeOutput instead of panicking.
     ///         (semantics changed by the 0.02% trade fee; Lean statement needs updating)
     function testFuzz_executeOrder_nativeOverflow(uint256 m, address caller) public {
-        m = bound(m, type(uint256).max - type(uint256).max / 400, type(uint256).max);
-        assertLe(m, type(uint256).max - _pf(m), "m + pf(m) fits");
+        m = bound(m, type(uint128).max - type(uint128).max / 400, type(uint128).max);
         (AsyncOrder memory o,) = _nativeOrder(1 ether, m);
         vm.prank(caller);
         vm.expectRevert(AsyncSwap.UnaccountedNativeOutput.selector);

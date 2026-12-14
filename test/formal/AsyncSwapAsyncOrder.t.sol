@@ -48,7 +48,7 @@ contract AsyncSwapAsyncOrderFormalTest is FormalSlotsB {
         _assertNoHookWrites();
         uint256 a = bound(amountIn, 2, 50 ether);
         (, bytes32 id) = _placeOrder(alice, true, a, a / 2);
-        assertEq(hook.asyncOrder(poolId, id), uint256(_loadHook(_add(_orderSlot(poolId, id), 1))));
+        assertEq(hook.asyncOrder(poolId, id), uint128(uint256(_loadHook(_add(_orderSlot(poolId, id), 1)))));
         assertEq(hook.asyncOrder(poolId, id), a);
     }
 

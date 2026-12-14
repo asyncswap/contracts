@@ -45,18 +45,20 @@ abstract contract FormalSlotsB is FormalBase {
     /// @dev Write a typed `OrderInfo` record into `asyncOrders[pid].orders[id]`.
     function _storeOrder(PoolId pid, bytes32 id, AsyncFiller.OrderInfo memory o) internal {
         bytes32 s = _orderSlot(pid, id);
-        vm.store(address(hook), s, bytes32(uint256(uint160(o.owner))));
-        vm.store(address(hook), _add(s, 1), bytes32(o.amountIn));
-        vm.store(address(hook), _add(s, 2), bytes32(o.amountOutMin));
         vm.store(
             address(hook),
-            _add(s, 3),
+            s,
+            bytes32(uint256(uint160(o.owner)) | (uint256(o.sequence) << 160) | (uint256(o.reprices) << 224))
+        );
+        vm.store(address(hook), _add(s, 1), bytes32(uint256(o.amountIn) | (uint256(o.amountOutMin) << 128)));
+        vm.store(
+            address(hook),
+            _add(s, 2),
             bytes32(
-                uint256(o.price) | ((o.isBuy ? uint256(1) : 0) << 128) | ((o.zeroForOne ? uint256(1) : 0) << 136)
-                    | (uint256(o.sequence) << 144)
+                uint256(o.price) | (uint256(o.priorityFee) << 128) | (uint256(o.createdSequence) << 192)
+                    | ((o.isBuy ? uint256(1) : 0) << 240) | ((o.zeroForOne ? uint256(1) : 0) << 248)
             )
         );
-        vm.store(address(hook), _add(s, 4), bytes32(uint256(o.priorityFee) | (uint256(o.priorityKey) << 64)));
     }
 
     /// @dev Perturb storage the order getters must not read: owner, pendingOwner, a nonce entry and
@@ -184,7 +186,7 @@ abstract contract FormalSlotsB is FormalBase {
     }
 
     function _nodeSlot(bytes32 tree, uint256 id) internal pure returns (bytes32) {
-        return keccak256(abi.encode(id, uint256(tree) + 2));
+        return keccak256(abi.encode(id, uint256(tree) + 1));
     }
 
     /// @dev Node word: parent (0-3) | left (4-7) | right (8-11) | price (12-27) | bit (28) | leaf (29).

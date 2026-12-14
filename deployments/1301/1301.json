@@ -70,9 +70,14 @@
       "address": "0xc52786503E19BF4411EF8C679DfB60EEc3F6f045",
       "startBlock": 67722685,
       "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "TokenClaims": {
+      "address": "0xe175c3d9d9abce598086491310ccb2a7ffc06b0b",
+      "startBlock": 70432858,
+      "txHash": "0x6e97447fde8d4dd5050a4b931f4b3f451888dff91b61a5907dd210b42a84d1c1"
     }
   },
-  "updatedAt": 1794575143,
+  "updatedAt": 1797285285,
   "release": "v1.3.0",
   "sourceCommit": "c9372ff9577ba3950fa321090a7bfb559fc964a4",
   "features": {

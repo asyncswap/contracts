@@ -15,7 +15,7 @@
     "chains": [
         {
             "caip2ChainId": "eip155:8453",
-            "assetRecoveryAddress": "0x0000000000000000000000000000000000000000",
+            "assetRecoveryAddress": "0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7",
             "accounts": [
                 { "accountAddress": "0x91D5A147C95efee3474B0d89Ff8f9C875463a888", "childContractScope": 0 },
                 { "accountAddress": "0x411d6B5159B3E0F3cDEeD5ee87A607DA38b91357", "childContractScope": 0 },

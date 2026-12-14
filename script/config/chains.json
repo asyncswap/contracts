@@ -19575,20 +19575,19 @@
       "contracts": {
         "poolManager": "0x8366a39cc670b4001a1121b8f6a443a643e40951",
         "permit2": "0x000000000022D473030F116dDEE9F6B43aC78BA3",
-        "usdc": null,
+        "usdc": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
         "asyncSwapHook": null,
         "router": null
       },
       "deployment": {
-        "status": "config_only",
+        "status": "prepared",
         "ordering": "fcfs",
         "mevTaxGas": 0,
-        "script": null,
+        "script": "script/deploy-robinhood.sh",
+        "numeraireNote": "Paxos USDG (Global Dollar), 6 decimals: https://docs.paxos.com/guides/stablecoin/usdg/mainnet",
         "requires": [
-          "chain-specific deployment wrapper",
-          "configured RPC",
-          "verified USDC address",
-          "deployment and pool configuration"
+          "RPC_URL_ROBINHOOD in .env.deploy",
+          "ETH-funded deployer keystore"
         ]
       }
     },

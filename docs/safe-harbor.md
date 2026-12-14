@@ -20,7 +20,7 @@ never protects whoever started the exploit.
 | --- | --- |
 | Agreement version | SEAL Safe Harbor V3 |
 | Protocol name | Async Swap |
-| Asset recovery address | **TBD**: one Safe multisig per chain, able to receive a large share of TVL |
+| Asset recovery address | The Async Swap 2-of-3 Safe `0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7`, only on chains where it is deployed (see below) |
 | Security contacts | **TBD**: at least two channels (email and Signal or Telegram), watched during incidents |
 | Bounty percentage | **TBD**: 10% recommended, matching the bug bounty's critical payout |
 | Bounty cap (per whitehat) | **TBD** USD, matching the bug bounty's maximum payout |
@@ -42,6 +42,19 @@ where user funds sit.
 | Robinhood Chain | **TBD** | same, after mainnet deployment | `None` |
 | Arc | **TBD** | same, after mainnet deployment | `None` |
 
+### Recovery address by chain
+
+The address is the same on every chain, but it can only recover funds where the Safe is deployed. Do not add a
+chain to the agreement, or send rescued funds there, until `getThreshold()` on that chain returns 2 and
+`getOwners()` matches Ethereum.
+
+| Chain | Recovery address | Safe deployed |
+| --- | --- | --- |
+| Base | `0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7` | Yes, 2 of 3 (checked 2026-12-14) |
+| Robinhood Chain | same | Yes, 2 of 3 (checked 2026-12-14) |
+| Unichain | same, once deployed | **No** (checked 2026-12-13) |
+| Arc | same, once deployed | **Not checked** |
+
 Use `All` instead on the deployer address if future hooks should be covered without editing the agreement. When a
 new hook is deployed, add it with the V3 `addChains` script, or `addOrSetChains` to replace an entry, and read back
 the result with `getDetails()`.
@@ -56,8 +69,8 @@ The V3 contracts are deployed with CREATE3 at the same address on every chain wh
 | `AgreementFactory` | `0xcf317fE605397bC3fae6DAD06331aE5154F277fF` |
 | `ChainValidator` (proxy) | `0xd01C76ccE414d9B0a294abAFD94feD2e0B88675D` |
 
-As of 2026-12-12 the registry has code on Base and **none on Unichain**. Check Robinhood Chain and Arc before
-relying on them. One agreement can list every chain, so we register it once on a chain where the registry exists
+The registry has code on Base and **none on Unichain** (checked 2026-12-12) **or Robinhood Chain** (checked
+2026-12-13). Check Arc before relying on it. One agreement can list every chain, so we register it once on a chain where the registry exists
 (Base). Its scope still covers the other chains.
 
 Steps:

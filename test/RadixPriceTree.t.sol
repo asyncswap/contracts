@@ -26,7 +26,9 @@ contract RadixHarness {
     }
 
     function freeCount() external view returns (uint256 n) {
-        for (uint32 id = tree.freeHead; id != 0; id = tree.nodes[id].parent) ++n;
+        for (uint32 id = tree.freeHead; id != 0; id = tree.nodes[id].parent) {
+            ++n;
+        }
     }
 }
 

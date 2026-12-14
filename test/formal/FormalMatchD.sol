@@ -4,6 +4,7 @@ import {IERC6909Claims} from "v4-core/interfaces/external/IERC6909Claims.sol";
 
 import {HookUnlockBase} from "./HookUnlockBase.sol";
 import {AsyncSwap} from "@async-swap/AsyncSwap.sol";
+import {EligiblePrice} from "@async-swap/libraries/EligiblePrice.sol";
 import {AsyncFiller} from "@async-swap/libraries/AsyncFiller.sol";
 import {AsyncMatching} from "@async-swap/libraries/AsyncMatching.sol";
 import {IPoolManager, SwapParams} from "v4-core/interfaces/IPoolManager.sol";
@@ -126,17 +127,24 @@ abstract contract FormalMatchD is HookUnlockBase {
         bytes32[5] memory w = _orderWords(pid, id);
         uint256 w0 = uint256(w[0]);
         o.owner = address(uint160(w0));
-        o.sequence = uint64(w0 >> 160);
-        o.reprices = uint32(w0 >> 224);
+        o.createdSequence = uint48(w0 >> 160);
+        o.reprices = uint32(w0 >> 208);
+        o.isBuy = (w0 >> 240) & 0xff != 0;
+        o.zeroForOne = (w0 >> 248) & 0xff != 0;
         uint256 w1 = uint256(w[1]);
         o.amountIn = uint128(w1);
         o.amountOutMin = uint128(w1 >> 128);
         uint256 w2 = uint256(w[2]);
-        o.price = uint128(w2);
-        o.priorityFee = uint64(w2 >> 128);
-        o.createdSequence = uint48(w2 >> 192);
-        o.isBuy = (w2 >> 240) & 0xff != 0;
-        o.zeroForOne = (w2 >> 248) & 0xff != 0;
+        o.sequence = uint64(w2);
+        o.priorityFee = uint64(w2 >> 64);
+        o.price = uint24(w2 >> 128);
+        o.leaf = uint32(w2 >> 152);
+        o.parent = uint32(w2 >> 184);
+    }
+
+    /// @dev Queue rank: the bid, then the complement of the sequence.
+    function _rankOf(AsyncFiller.OrderInfo memory o) internal pure returns (uint128) {
+        return EligiblePrice._rank(uint256(o.priorityFee) << 64 | o.sequence);
     }
 
     /// @dev Overwrite `orders[id].amountIn` and `orders[id].amountOutMin` (slot 1).
@@ -564,14 +572,10 @@ abstract contract FormalMatchD is HookUnlockBase {
             assertEq(o1.sequence, o0.sequence, "sequence kept");
         }
         if (!rekey) {
-            assertEq(
-                AsyncFiller._priorityKey(o1.priorityFee, o1.sequence),
-                AsyncFiller._priorityKey(o0.priorityFee, o0.sequence),
-                "not re-keyed: priorityKey kept"
-            );
+            assertEq(_rankOf(o1), _rankOf(o0), "not re-keyed: priorityKey kept");
         } else if (c.pf) {
             assertEq(
-                AsyncFiller._priorityKey(o1.priorityFee, o1.sequence),
+                _rankOf(o1),
                 (uint128(u) << 64) | uint128(type(uint64).max - o1.sequence),
                 "re-appended with the earned priority key"
             );
@@ -609,10 +613,10 @@ abstract contract FormalMatchD is HookUnlockBase {
         assertEq(r.nextSeq1, seq, "book.nextSequence: one increment per moved price");
     }
 
-    /// @dev `orders[id].isBuy` (byte 30 of word 2) overwritten.
+    /// @dev `orders[id].isBuy` (byte 30 of word 0) overwritten.
     function _storeIsBuy(PoolId pid, bytes32 id, bool isBuy) internal {
-        uint256 w2 = uint256(_loadHook(bytes32(_orderSlot(pid, id) + 2)));
-        _storeWord(pid, id, 2, (w2 & ~(uint256(0xff) << 240)) | ((isBuy ? uint256(1) : 0) << 240));
+        uint256 w0 = uint256(_loadHook(bytes32(_orderSlot(pid, id))));
+        _storeWord(pid, id, 0, (w0 & ~(uint256(0xff) << 240)) | ((isBuy ? uint256(1) : 0) << 240));
     }
 
     /// @dev Make the pair a `_matchPair` skip: 0 buy empty, 1 sell empty, 2 sell marked as a buy,

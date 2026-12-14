@@ -48,15 +48,18 @@ abstract contract FormalSlotsB is FormalBase {
         vm.store(
             address(hook),
             s,
-            bytes32(uint256(uint160(o.owner)) | (uint256(o.sequence) << 160) | (uint256(o.reprices) << 224))
+            bytes32(
+                uint256(uint160(o.owner)) | (uint256(o.createdSequence) << 160) | (uint256(o.reprices) << 208)
+                    | ((o.isBuy ? uint256(1) : 0) << 240) | ((o.zeroForOne ? uint256(1) : 0) << 248)
+            )
         );
         vm.store(address(hook), _add(s, 1), bytes32(uint256(o.amountIn) | (uint256(o.amountOutMin) << 128)));
         vm.store(
             address(hook),
             _add(s, 2),
             bytes32(
-                uint256(o.price) | (uint256(o.priorityFee) << 128) | (uint256(o.createdSequence) << 192)
-                    | ((o.isBuy ? uint256(1) : 0) << 240) | ((o.zeroForOne ? uint256(1) : 0) << 248)
+                uint256(o.sequence) | (uint256(o.priorityFee) << 64) | (uint256(o.price) << 128)
+                    | (uint256(o.leaf) << 152) | (uint256(o.parent) << 184)
             )
         );
     }
@@ -189,11 +192,9 @@ abstract contract FormalSlotsB is FormalBase {
         return keccak256(abi.encode(id, uint256(tree) + 1));
     }
 
-    /// @dev Node word: parent (0-3) | left (4-7) | right (8-11) | price (12-27) | bit (28) | leaf (29).
-    function _nodeWord(uint32 left, uint32 right, uint128 price, bool leaf) internal pure returns (bytes32) {
-        return bytes32(
-            (uint256(left) << 32) | (uint256(right) << 64) | (uint256(price) << 96) | ((leaf ? uint256(1) : 0) << 232)
-        );
+    /// @dev `PriceLevel.orderIds[leaf]`.
+    function _leafSlot(bytes32 level, uint256 leaf) internal pure returns (bytes32) {
+        return keccak256(abi.encode(leaf, uint256(level) + 1));
     }
 
     /// @dev `bidLevels[price]` / `askLevels[price]` base slot.

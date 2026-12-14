@@ -65,7 +65,7 @@ library IncomingMatching {
         public
     {
         // Keep LP routing and its atomic rollback on the established path for liquidity-backed and noncrossing arrivals.
-        if (self.poolManager.getLiquidity(order.poolId) != 0 || !_canCross(book, order)) {
+        if (self.poolManager.getLiquidity(order.poolId) != 0 || !_canCross(self, book, order)) {
             addOrder(self, book, order);
             return;
         }
@@ -81,23 +81,25 @@ library IncomingMatching {
         uint64 sequence = ++book.nextSequence;
         AsyncFiller.OrderInfo memory info = AsyncFiller.OrderInfo({
             owner: order.owner,
-            amountIn: order.amountIn.toUint128(),
-            amountOutMin: order.amountOutMin.toUint128(),
-            price: AsyncFiller._priceKey(order.isBuy, order.zeroForOne, order.amountIn, order.amountOutMin),
+            createdSequence: uint48(sequence),
+            reprices: 0,
             isBuy: order.isBuy,
             zeroForOne: order.zeroForOne,
+            amountIn: order.amountIn.toUint128(),
+            amountOutMin: order.amountOutMin.toUint128(),
             sequence: sequence,
-            reprices: 0,
             priorityFee: uint64(order.priorityFee),
-            createdSequence: uint48(sequence)
+            price: AsyncFiller._priceKey(order.isBuy, order.zeroForOne, order.amountIn, order.amountOutMin),
+            leaf: 0,
+            parent: 0
         });
         bytes32 slot = STAGE;
         bytes32 poolSlot = POOL;
         bytes32 idSlot = ID;
         bytes32 id = order.id;
         PoolId poolId = order.poolId;
-        // Memory structs use one word per member. Ten transient words bridge the funding
-        // callback without writing persistent order records or price/priority indexes.
+        // Memory structs use one word per member. Ten transient words (all but the queue
+        // position, still zero) bridge the funding callback without writing persistent order records or price/priority indexes.
         assembly ("memory-safe") {
             tstore(poolSlot, poolId)
             tstore(idSlot, id)
@@ -109,12 +111,16 @@ library IncomingMatching {
 
     /// @dev Resting-only arrivals keep ordinary admission. The memory bridge pays off when
     /// an opposite order crosses; repeat full selection after funding because callbacks can reprice.
-    function _canCross(AsyncFiller.Book storage book, AsyncFiller.NewOrder memory order) private view returns (bool) {
+    function _canCross(AsyncFiller.State storage self, AsyncFiller.Book storage book, AsyncFiller.NewOrder memory order)
+        private
+        view
+        returns (bool)
+    {
         (bool found, uint128 price) = TickBitmap.best(order.isBuy ? book.asks : book.bids, !order.isBuy);
         if (!found) return false;
         // The root summary is an exact extremum: no need to traverse the fee/FIFO tree
         // just to ask whether any opposite order crosses. Full selection happens after funding.
-        EligiblePrice.Ratio memory other = AsyncFiller.mostPermissiveAtPrice(book, !order.isBuy, price);
+        EligiblePrice.Ratio memory other = AsyncFiller.mostPermissiveAtPrice(self, book, !order.isBuy, price);
         EligiblePrice.Ratio memory limit = EligiblePrice.Ratio(
             (order.isBuy ? order.amountIn : order.amountOutMin).toUint128(),
             (order.isBuy ? order.amountOutMin : order.amountIn).toUint128()
@@ -236,7 +242,7 @@ library IncomingMatching {
         bytes32 id,
         AsyncFiller.OrderInfo memory info
     ) private {
-        self.orders[id] = info;
+        AsyncFiller._store(self.orders[id], info);
         AsyncFiller._append(self, book, id);
     }
 
@@ -338,7 +344,7 @@ library IncomingMatching {
             refund = info.amountIn;
             info.amountIn = 0;
         } else {
-            uint128 price = AsyncFiller._priceKey(info.isBuy, info.zeroForOne, info.amountIn, info.amountOutMin);
+            uint24 price = AsyncFiller._priceKey(info.isBuy, info.zeroForOne, info.amountIn, info.amountOutMin);
             if (price != info.price) info.sequence = ++book.nextSequence;
             info.price = price;
         }

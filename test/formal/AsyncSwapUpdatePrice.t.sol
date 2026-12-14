@@ -142,8 +142,8 @@ contract AsyncSwapUpdatePriceFormalTest is HookUnlockBase {
         assertEq(isBuyA, isBuyB);
         assertEq(uint160(uint256(a[0])), uint160(uint256(b[0])), "owner");
         assertEq(uint128(uint256(a[1])), uint128(uint256(b[1])), "amountIn");
-        assertEq(uint256(a[2]) >> 240, uint256(b[2]) >> 240, "sides unchanged");
-        assertEq(uint64(uint256(a[2]) >> 128), uint64(uint256(b[2]) >> 128), "bid unchanged");
+        assertEq(uint256(a[0]) >> 240, uint256(b[0]) >> 240, "sides unchanged");
+        assertEq(uint64(uint256(a[2]) >> 64), uint64(uint256(b[2]) >> 64), "bid unchanged");
         assertEq(hook.asyncOrderPriorityFee(poolId, id), 100_000);
     }
 

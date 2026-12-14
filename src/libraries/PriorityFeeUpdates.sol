@@ -4,14 +4,12 @@ pragma solidity 0.8.26;
 import {AsyncFiller} from "./AsyncFiller.sol";
 import {CurrencySettler} from "./CurrencySettler.sol";
 import {EligiblePrice} from "./EligiblePrice.sol";
-import {RadixPriceTree} from "./RadixPriceTree.sol";
 import {Currency} from "v4-core/types/Currency.sol";
 import {PoolId} from "v4-core/types/PoolId.sol";
 
 /// @notice Funded priority amendments, linked separately to keep the hook within EIP-170.
 library PriorityFeeUpdates {
     using CurrencySettler for Currency;
-    using RadixPriceTree for RadixPriceTree.Tree;
 
     event AsyncOrderPriorityFeeUpdated(
         PoolId indexed poolId, bytes32 indexed orderId, uint256 addedFee, uint256 newPriorityFee
@@ -36,17 +34,12 @@ library PriorityFeeUpdates {
         }
 
         AsyncFiller.PriceLevel storage level = order.isBuy ? book.bidLevels[order.price] : book.askLevels[order.price];
-        uint128 rank = AsyncFiller._priorityKey(order.priorityFee, order.sequence);
         // Rekey only the inner queue: the price level and its order count have not changed.
-        EligiblePrice.remove(level.priorityOrders, level.exactBounds, rank, order.isBuy);
-        delete level.priorityOrderIds[rank];
+        EligiblePrice.remove(level, self.orders, id, order.isBuy);
         order.priorityFee = newFee;
         // A changed bid joins the back of its new fee tier; original maker age stays intact.
         order.sequence = ++book.nextSequence;
-        rank = AsyncFiller._priorityKey(newFee, order.sequence);
-        level.priorityOrders.insert(rank);
-        level.priorityOrderIds[rank] = id;
-        AsyncFiller.refreshExactPrice(self, book, id);
+        EligiblePrice.insert(level, self.orders, id, order.isBuy);
 
         // Minting consumes the Router's credit; PoolManager rejects an unlock with any unpaid debt.
         self.numeraire.take(self.poolManager, address(this), addedFee, true);

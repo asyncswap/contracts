@@ -44,6 +44,7 @@ MEV tax gas is set per chain in `script/config/chains.json`.
 
 The outer tick bitmap changes the order-book storage layout. Deploy a new hook with linked
 `TickBitmap` and `EligiblePrice` libraries; do not reinterpret an existing radix book as bitmap state.
+Order records and price-level queues are packed differently from every deployed hook, so they also need a new one.
 See [optimization validation](benchmarks/orderbook/README.md) for measurements and compiler settings.
 
 Fee top-ups add the linked `PriorityFeeUpdates` library and a maker-authorized Router endpoint.

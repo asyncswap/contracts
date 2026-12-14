@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {FormalSlotsB} from "./FormalSlotsB.sol";
+import {EligiblePrice} from "@async-swap/libraries/EligiblePrice.sol";
 import {AsyncSwap} from "@async-swap/AsyncSwap.sol";
 import {PoolId} from "v4-core/types/PoolId.sol";
 
@@ -74,10 +75,9 @@ contract AsyncSwapBestOrderFormalTest is FormalSlotsB {
         vm.store(address(hook), keccak256(abi.encode(group, uint256(t) + 1)), bytes32(uint256(1) << (word & 255)));
         vm.store(address(hook), keccak256(abi.encode(word, uint256(t) + 2)), bytes32(uint256(1) << (price & 255)));
         bytes32 level = _levelSlot(pid, isBuy, price);
-        bytes32 priorityTree = level; // header word: root (bytes 0-3) | size (12-15)
-        vm.store(address(hook), priorityTree, bytes32(uint256(1) | (uint256(1) << 96)));
-        vm.store(address(hook), _nodeSlot(priorityTree, 1), _nodeWord(0, 0, 1, true));
-        vm.store(address(hook), keccak256(abi.encode(uint256(1), uint256(level) + 3)), id);
+        // header word: root (bytes 0-3, leaf 1) | size (4-7)
+        vm.store(address(hook), level, bytes32(uint256(EligiblePrice.LEAF | 1) | (uint256(1) << 32)));
+        vm.store(address(hook), _leafSlot(level, 1), id);
         vm.store(address(hook), _orderSlot(pid, id), bytes32(uint256(uint160(maker))));
     }
 

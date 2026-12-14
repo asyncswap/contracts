@@ -22,7 +22,7 @@ contract AsyncSwapReduceAfterMatchFormalTest is FormalMatchD {
     }
 
     function _assertKey(PoolId pid, bytes32 id, AsyncFiller.OrderInfo memory o1) internal view {
-        uint256 raw = uint128(uint256(_loadHook(bytes32(_orderSlot(pid, id) + 2))));
+        uint256 raw = uint24(uint256(_loadHook(bytes32(_orderSlot(pid, id) + 2))) >> 128);
         assertEq(raw, AsyncFiller._priceKey(o1.isBuy, o1.zeroForOne, o1.amountIn, o1.amountOutMin), "tick key");
         assertGe(raw, 1, "key >= 1");
         assertLe(raw, uint256(2 * uint256(int256(TickMath.MAX_TICK)) + 1), "key <= 2 * MAX_TICK + 1");

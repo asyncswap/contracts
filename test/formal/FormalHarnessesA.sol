@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import {AsyncFiller} from "@async-swap/libraries/AsyncFiller.sol";
 import {AsyncMatching} from "@async-swap/libraries/AsyncMatching.sol";
+import {EligiblePrice} from "@async-swap/libraries/EligiblePrice.sol";
 import {RadixPriceTree} from "@async-swap/libraries/RadixPriceTree.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
@@ -90,8 +91,8 @@ contract RadixPriceTreeHarness {
 
 /// @notice An `AsyncFiller.State` / `Book` of its own, driven through the real library code:
 ///         `AsyncFiller._append` (internal, compiled in) and the linked `AsyncMatching.matchBook`
-///         (public, reached by DELEGATECALL as the hook reaches it). This reaches the private
-///         `AsyncFiller._priorityKey` and `AsyncMatching._crosses`.
+///         (public, reached by DELEGATECALL as the hook reaches it). This reaches `EligiblePrice._rank`
+///         and `AsyncMatching._crosses`.
 contract AsyncBookHarness {
     AsyncFiller.State internal st;
     AsyncFiller.Book internal book;
@@ -115,12 +116,16 @@ contract AsyncBookHarness {
         }
     }
 
-    /// @dev The rank `id` is queued under, read from its level's index (the order does not store it).
+    /// @dev The rank the queue gives `id`, its level's best order.
     function queueRank(bytes32 id) external view returns (uint128 rank) {
         AsyncFiller.OrderInfo storage o = st.orders[id];
         AsyncFiller.PriceLevel storage l = o.isBuy ? book.bidLevels[o.price] : book.askLevels[o.price];
-        (, rank) = RadixPriceTree.best(l.priorityOrders, true);
-        require(l.priorityOrderIds[rank] == id, "not the level's best order");
+        require(EligiblePrice.extreme(l, true) == id, "not the level's best order");
+        uint256 word;
+        assembly {
+            word := sload(add(o.slot, 2))
+        }
+        return EligiblePrice._rank(word);
     }
 
     function append(bytes32 id) external {
@@ -131,8 +136,8 @@ contract AsyncBookHarness {
         return AsyncMatching.matchBook(st, book, key, maxMatches);
     }
 
-    function crosses(bytes32 bid, bytes32 ask) external view returns (bool) {
-        return AsyncMatching._crosses(st.orders[bid].price, st.orders[ask].price, st.orders[bid], st.orders[ask]);
+    function crosses(bytes32 bid, bytes32 ask, uint128 bidKey, uint128 askKey) external view returns (bool) {
+        return AsyncMatching._crosses(bidKey, askKey, st.orders[bid], st.orders[ask]);
     }
 }
 

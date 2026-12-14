@@ -35,6 +35,13 @@ contract AsyncFillerBookHarness {
         AsyncFiller._remove(pools[pid], books[pid], id);
     }
 
+    /// @dev Remove and delete `id` as a cancel does, if it is there.
+    function release(bytes32 pid, bytes32 id) external {
+        if (pools[pid].orders[id].leaf == 0) return;
+        AsyncFiller._remove(pools[pid], books[pid], id);
+        delete pools[pid].orders[id];
+    }
+
     /// @dev The theorem's `addWrite` (book `nextSequence := seq`, then `orders[id] := o`) followed by the
     ///      real `_append(id)`: the final state `addOrder_ok` says `addOrder` produces.
     function writeThenAppend(bytes32 pid, bytes32 id, AsyncFiller.OrderInfo memory o, uint64 seq) external {
@@ -61,12 +68,7 @@ contract AsyncFillerBookHarness {
 
     function setLevel(bytes32 pid, bool isBuy, uint128 price, bytes32, bytes32, uint32 count) external {
         AsyncFiller.PriceLevel storage l = isBuy ? books[pid].bidLevels[price] : books[pid].askLevels[price];
-        l.priorityOrders.size = count;
-    }
-
-    function setPriorityOrderId(bytes32 pid, bool isBuy, uint128 price, uint128 k, bytes32 id) external {
-        AsyncFiller.PriceLevel storage l = isBuy ? books[pid].bidLevels[price] : books[pid].askLevels[price];
-        l.priorityOrderIds[k] = id;
+        l.size = count;
     }
 
     function setNextSequence(bytes32 pid, uint64 seq) external {
@@ -101,9 +103,23 @@ contract AsyncFillerBookHarness {
         return AsyncFiller.level(books[pid], isBuy, price);
     }
 
-    function priorityOrderId(bytes32 pid, bool isBuy, uint128 price, uint128 k) external view returns (bytes32) {
+    /// @dev The order queued in the level under rank `k` (bid << 64 | ~sequence), zero if none.
+    function priorityOrderId(bytes32 pid, bool isBuy, uint128 price, uint128 k) external view returns (bytes32 id) {
+        uint32 leaf = leafOf(pid, isBuy, price, k);
+        if (leaf == 0) return bytes32(0);
+        return (isBuy ? books[pid].bidLevels[price] : books[pid].askLevels[price]).orderIds[leaf];
+    }
+
+    /// @dev The leaf holding the order of rank `k`, zero if none: a live leaf is one its order points back to.
+    function leafOf(bytes32 pid, bool isBuy, uint128 price, uint128 k) public view returns (uint32) {
         AsyncFiller.PriceLevel storage l = isBuy ? books[pid].bidLevels[price] : books[pid].askLevels[price];
-        return l.priorityOrderIds[k];
+        for (uint32 leaf = 1; leaf <= l.nextLeaf; ++leaf) {
+            AsyncFiller.OrderInfo storage o = pools[pid].orders[l.orderIds[leaf]];
+            if (o.owner == address(0) && o.amountIn == 0 && o.leaf == 0) continue;
+            uint128 rank = uint128(o.priorityFee) << 64 | uint128(type(uint64).max - o.sequence);
+            if (o.leaf == leaf && rank == k) return leaf;
+        }
+        return 0;
     }
 
     function poolFields(bytes32 pid) external view returns (address, address, address) {

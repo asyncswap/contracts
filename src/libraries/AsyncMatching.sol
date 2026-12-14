@@ -13,7 +13,6 @@ import {BalanceDelta, BalanceDeltaLibrary} from "v4-core/types/BalanceDelta.sol"
 import {SafeCast} from "v4-core/libraries/SafeCast.sol";
 import {TickMath} from "v4-core/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/libraries/StateLibrary.sol";
-import {RadixPriceTree} from "@async-swap/libraries/RadixPriceTree.sol";
 import {TickBitmap} from "@async-swap/libraries/TickBitmap.sol";
 import {EligiblePrice} from "@async-swap/libraries/EligiblePrice.sol";
 import {DynamicFeeOrdering} from "@async-swap/libraries/DynamicFeeOrdering.sol";
@@ -25,7 +24,6 @@ library AsyncMatching {
     using AsyncFiller for AsyncFiller.Book;
     using AsyncFiller for AsyncFiller.State;
     using PoolIdLibrary for PoolKey;
-    using RadixPriceTree for RadixPriceTree.Tree;
     using TickBitmap for TickBitmap.Tree;
     using BalanceDeltaLibrary for BalanceDelta;
     using SafeCast for *;
@@ -156,8 +154,8 @@ library AsyncMatching {
         (bool hasBid, uint128 bidPrice) = book.bids.best(true);
         (bool hasAsk, uint128 askPrice) = book.asks.best(false);
         if (!hasBid || !hasAsk || bidPrice < askPrice) return (bytes32(0), bytes32(0));
-        bidId = book.bestAtPrice(true, bidPrice);
-        askId = book.bestAtPrice(false, askPrice);
+        bidId = self.bestAtPrice(book, true, bidPrice);
+        askId = self.bestAtPrice(book, false, askPrice);
         if (_crosses(bidPrice, askPrice, self.orders[bidId], self.orders[askId])) return (bidId, askId);
         return (bytes32(0), bytes32(0));
     }
@@ -460,7 +458,7 @@ library AsyncMatching {
             return remainingInput;
         }
 
-        uint128 updatedPrice = AsyncFiller._priceKey(info.isBuy, info.zeroForOne, remainingInput, remainingMinimum);
+        uint24 updatedPrice = AsyncFiller._priceKey(info.isBuy, info.zeroForOne, remainingInput, remainingMinimum);
         bool priceChanged = updatedPrice != info.price;
         if (priceChanged || unfilledPriorityFee != oldPriorityFee) {
             // Remove first: the queue rank is derived from the bid and sequence.

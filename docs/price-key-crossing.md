@@ -103,11 +103,13 @@ and explicit modeling boundaries in `docs/priority_protocol/`. `PriorityPythonVe
 
 ## Maintenance, gas, and verification boundaries
 
-`EligiblePrice.sol` compares full 512-bit cross products and stores two-word exact bounds at
-priority-tree nodes. Append/remove repair the affected ancestor path. Every partial fill refreshes
-the bound even if neither the tick key nor the remaining fee changes. New storage is appended
-to each price level; existing live trees would need their summaries initialized before using this
-code. These local changes have not been deployed.
+`EligiblePrice.sol` is the queue of one price level: a radix tree on bid and arrival whose branches
+store the exact bound of the orders below them. Amounts are 128-bit, so comparing two limits takes
+two 256-bit products. An order costs the tree one slot for its id; its rank, its place in the tree
+and its exact limit are read from the order record, and only branches store a bound. Append and
+remove repair the affected ancestor path. Every partial fill refreshes the bounds even if neither
+the tick key nor the remaining fee changes. The storage layout differs from deployed hooks: it
+needs a new hook, not a reinterpretation of an existing book. It has not been deployed.
 
 The protocol-controlled index work is O(128 M) for M matches. Eight is the existing per-call cap,
 not a per-transaction cap. Token code and external settlement costs are outside this structural

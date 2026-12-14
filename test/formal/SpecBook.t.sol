@@ -5,6 +5,7 @@ import {Test, stdError} from "forge-std/Test.sol";
 import {AsyncFillerBookHarness, BookMintEndpoint} from "./AsyncFillerBookHarness.sol";
 import {PoolId} from "v4-core/types/PoolId.sol";
 import {AsyncFiller} from "@async-swap/libraries/AsyncFiller.sol";
+import {EligiblePrice} from "@async-swap/libraries/EligiblePrice.sol";
 import {RadixPriceTree} from "@async-swap/libraries/RadixPriceTree.sol";
 
 /// @notice `AsyncFillerBookHarness` plus the three `AsyncFiller` functions it doesn't expose:
@@ -16,7 +17,7 @@ contract SpecBookHarness is AsyncFillerBookHarness {
     }
 
     function bestAtPrice(bytes32 pid, bool isBuy, uint128 price) external view returns (bytes32) {
-        return AsyncFiller.bestAtPrice(books[pid], isBuy, price);
+        return AsyncFiller.bestAtPrice(pools[pid], books[pid], isBuy, price);
     }
 
     function libLevel(bytes32 pid, bool isBuy, uint128 price) external view returns (bytes32, bytes32, uint32) {
@@ -57,18 +58,18 @@ contract SpecBookFormalTest is Test {
     TreeSnap internal sLt;
     TreeSnap internal sSt;
 
+    /// @dev A level's queue around one order: `leaf` is the order's leaf id, `branch` its parent.
     struct TreeSnap {
         uint32 root;
-        uint32 next;
-        uint256 freeLen;
-        uint32 freeHead; // newest released id
-        uint32 leaf; // leaves[key]
-        uint32 branch; // nodes[leaf].parent
-        uint32 sibling;
-        uint256 leafWord;
+        uint256 counters;
+        uint32 freeLeaf; // newest released ids
+        uint32 freeBranch;
+        uint32 leaf;
+        uint32 branch;
+        uint32 sibling; // a reference
         uint256 branchWord;
         uint32 gp;
-        bool gpLeft; // nodes[gp].left == branch
+        bool gpLeft; // branch gp's left child is `branch`
     }
 
     function setUp() public {
@@ -95,50 +96,38 @@ contract SpecBookFormalTest is Test {
     }
 
     function _levelTree(bool isBuy, uint128 price) internal view returns (bytes32) {
-        return bytes32(uint256(_levelBase(isBuy, price)));
+        return _levelBase(isBuy, price);
     }
 
-    function _idsSlot(bool isBuy, uint128 price, uint256 key) internal view returns (bytes32) {
-        return keccak256(abi.encode(key, uint256(_levelBase(isBuy, price)) + 3));
+    /// @dev `PriceLevel` header: root | size | nextLeaf | freeLeaf | nextBranch | freeBranch, 32 bits each.
+    function _headerField(bytes32 t, uint256 i) internal view returns (uint32) {
+        return uint32(uint256(vm.load(address(h), t)) >> (32 * i));
     }
 
     function _rootOf(bytes32 t) internal view returns (uint32) {
-        return uint32(uint256(vm.load(address(h), t)));
+        return _headerField(t, 0);
     }
 
-    function _nextIdOf(bytes32 t) internal view returns (uint32) {
-        return uint32(uint256(vm.load(address(h), t)) >> 32);
+    /// @dev Both id counters, as one value.
+    function _countersOf(bytes32 t) internal view returns (uint256) {
+        return uint256(_headerField(t, 2)) << 32 | _headerField(t, 4);
     }
 
-    /// @dev Released ids form a list from the header's `freeHead` through `Node.parent`.
-    function _freeHead(bytes32 t) internal view returns (uint32) {
-        return uint32(uint256(vm.load(address(h), t)) >> 64);
+    function _idsSlot(bytes32 t, uint256 leaf) internal pure returns (bytes32) {
+        return keccak256(abi.encode(leaf, uint256(t) + 1));
     }
 
-    function _freeLen(bytes32 t) internal view returns (uint256 n) {
-        for (uint32 id = _freeHead(t); id != 0; id = _parent(t, id)) {
-            ++n;
-        }
+    function _idAt(bytes32 t, uint256 leaf) internal view returns (bytes32) {
+        return vm.load(address(h), _idsSlot(t, leaf));
     }
 
-    /// @dev The `i`-th released id, oldest first.
-    function _freeAt(bytes32 t, uint256 i) internal view returns (uint32 id) {
-        id = _freeHead(t);
-        for (uint256 k = _freeLen(t) - 1; k > i; --k) {
-            id = _parent(t, id);
-        }
-    }
-
+    /// @dev `branches[id]`: the node word, then the bound.
     function _nodeSlot(bytes32 t, uint256 id) internal pure returns (bytes32) {
-        return keccak256(abi.encode(id, uint256(t) + 1));
+        return keccak256(abi.encode(id, uint256(t) + 2));
     }
 
     function _node(bytes32 t, uint256 id) internal view returns (uint256) {
         return uint256(vm.load(address(h), _nodeSlot(t, id)));
-    }
-
-    function _parent(bytes32 t, uint256 id) internal view returns (uint32) {
-        return uint32(_node(t, id));
     }
 
     function _left(bytes32 t, uint256 id) internal view returns (uint32) {
@@ -149,38 +138,27 @@ contract SpecBookFormalTest is Test {
         return uint32(_node(t, id) >> 64);
     }
 
-    function _nodePrice(bytes32 t, uint256 id) internal view returns (uint128) {
-        return uint128(_node(t, id) >> 96);
-    }
-
-    function _isLeaf(bytes32 t, uint256 id) internal view returns (bool) {
-        return (_node(t, id) >> 232) & 1 == 1;
-    }
-
-    function _leafSlot(bytes32 t, uint256 key) internal pure returns (bytes32) {
-        return keccak256(abi.encode(key, uint256(t) + 2));
-    }
-
-    function _leafOf(bytes32 t, uint256 key) internal view returns (uint32) {
-        return uint32(uint256(vm.load(address(h), _leafSlot(t, key))));
+    /// @dev Parent of a reference: in the branch's node, or in the leaf's order.
+    function _parentOf(bytes32 t, uint32 ref) internal view returns (uint32) {
+        if (ref & EligiblePrice.LEAF == 0) return uint32(_node(t, ref));
+        return h.order(PID, _idAt(t, ref ^ EligiblePrice.LEAF)).parent;
     }
 
     function _count(bool isBuy, uint128 price) internal view returns (uint32 c) {
         (,, c) = h.level(PID, isBuy, price);
     }
 
-    function _snap(bytes32 t, uint256 key) internal view returns (TreeSnap memory s) {
+    function _snap(bytes32 t, uint32 leaf) internal view returns (TreeSnap memory s) {
         s.root = _rootOf(t);
-        s.next = _nextIdOf(t);
-        s.freeLen = _freeLen(t);
-        s.freeHead = _freeHead(t);
-        s.leaf = _leafOf(t, key);
-        s.leafWord = _node(t, s.leaf);
-        if (s.leaf != 0 && s.leaf != s.root) {
-            s.branch = _parent(t, s.leaf);
+        s.counters = _countersOf(t);
+        s.freeLeaf = _headerField(t, 3);
+        s.freeBranch = _headerField(t, 5);
+        s.leaf = leaf;
+        if (leaf != 0 && leaf | EligiblePrice.LEAF != s.root) {
+            s.branch = _parentOf(t, leaf | EligiblePrice.LEAF);
             s.branchWord = _node(t, s.branch);
-            s.sibling = _left(t, s.branch) == s.leaf ? _right(t, s.branch) : _left(t, s.branch);
-            s.gp = _parent(t, s.branch);
+            s.sibling = _left(t, s.branch) == leaf | EligiblePrice.LEAF ? _right(t, s.branch) : _left(t, s.branch);
+            s.gp = uint32(s.branchWord);
             s.gpLeft = _left(t, s.gp) == s.branch;
         }
     }
@@ -256,35 +234,20 @@ contract SpecBookFormalTest is Test {
         }
     }
 
-    /// @dev Every slot of a tree that a removal or insertion can write: the root word, the free list,
-    ///      the nodes up to `nextNodeId + 2` and on the free list, and the given leaf.
-    function _allowTree(bytes32 t, uint256 key) internal {
+    /// @dev Every slot of a level that a removal or insertion can write: the header, the leaves and branches (node
+    ///      and bound) up to two past the counters, and the queue words of the orders around the changed leaf.
+    function _allowLevel(bool isBuy, uint128 price) internal {
+        bytes32 t = _levelBase(isBuy, price);
         allowed.push(t);
-        uint256 len = _freeLen(t);
-        uint256 nxt = _nextIdOf(t);
-        for (uint256 i; i <= nxt + 2; ++i) {
+        for (uint256 i; i <= uint256(_headerField(t, 2)) + 2; ++i) {
+            allowed.push(_idsSlot(t, i));
+        }
+        for (uint256 i; i <= uint256(_headerField(t, 4)) + 2; ++i) {
             allowed.push(_nodeSlot(t, i));
+            allowed.push(bytes32(uint256(_nodeSlot(t, i)) + 1));
         }
-        for (uint256 i; i < len; ++i) {
-            allowed.push(_nodeSlot(t, _freeAt(t, i)));
-        }
-        allowed.push(_leafSlot(t, key));
-    }
-
-    function _allowLevel(bool isBuy, uint128 price, uint256 key) internal {
-        bytes32 b = _levelBase(isBuy, price);
-        for (uint256 k; k < 8; ++k) {
-            allowed.push(bytes32(uint256(b) + k));
-        }
-        _allowTree(_levelTree(isBuy, price), key);
-        allowed.push(_idsSlot(isBuy, price, key));
-        // Exact-price summaries have two words per priority-tree node. Ancestors,
-        // freed nodes, and up to two newly allocated nodes may be refreshed.
-        uint256 nextId = _nextIdOf(_levelTree(isBuy, price));
-        for (uint256 i; i <= nextId + 2; ++i) {
-            bytes32 summary = keccak256(abi.encode(i, uint256(b) + 4));
-            allowed.push(summary);
-            allowed.push(bytes32(uint256(summary) + 1));
+        for (uint256 i; i < ids.length; ++i) {
+            allowed.push(bytes32(uint256(h.orderSlot(PID, ids[i])) + 2));
         }
     }
 
@@ -373,7 +336,7 @@ contract SpecBookFormalTest is Test {
         } else if (kind == 4) {
             id = keccak256(abi.encode(x.junk, "unknown"));
         } else if (kind == 5) {
-            uint128 fresh = uint128(7e18 + x.junk % 1000);
+            uint24 fresh = uint24(1_700_000 + x.junk % 1000);
             o.price = fresh;
             h.setOrder(PID, id, o);
             h.setLevel(PID, o.isBuy, fresh, id, id, 1);
@@ -383,12 +346,13 @@ contract SpecBookFormalTest is Test {
         }
     }
 
-    /// @dev `RemoveOk` / `removeErr` on the current storage.
+    /// @dev `RemoveOk` / `removeErr` on the current storage. The queue finds the order by the leaf its record names,
+    ///      so a changed bid (kind 6) does not stop a removal, and a level that does not hold it does.
     function _predictRemove(bytes32 id) internal view returns (bool ok, bytes memory err) {
         AsyncFiller.OrderInfo memory o = h.order(PID, id);
         uint32 count = _count(o.isBuy, o.price);
-        if (_leafOf(_levelTree(o.isBuy, o.price), _prioKey(o)) == 0) {
-            return (false, abi.encodeWithSelector(RadixPriceTree.PriceLevelMissing.selector));
+        if (_idAt(_levelTree(o.isBuy, o.price), o.leaf) != id) {
+            return (false, abi.encodeWithSelector(EligiblePrice.OrderNotQueued.selector));
         }
         if (count == 0) return (false, stdError.arithmeticError);
         if (_open() == 0) return (false, stdError.arithmeticError);
@@ -423,9 +387,9 @@ contract SpecBookFormalTest is Test {
         _snapTarget(id);
         _snapOrders(id, bytes32(0), bytes32(0));
         sKey = _prioKey(so);
-        sLt = _snap(_levelTree(so.isBuy, so.price), sKey);
+        sLt = _snap(_levelTree(so.isBuy, so.price), so.leaf);
         _snapBitmap(_sideBase(so.isBuy), so.price);
-        _allowLevel(so.isBuy, so.price, sKey);
+        _allowLevel(so.isBuy, so.price);
         _allowBitmap(_sideBase(so.isBuy), so.price);
         allowed.push(h.bookSlot(PID));
 
@@ -444,9 +408,6 @@ contract SpecBookFormalTest is Test {
         so = h.order(PID, id);
         sWord0 = _bookWord();
         (sHd0, sTl0, sC0) = h.level(PID, so.isBuy, so.price);
-        bytes32 t = _levelTree(so.isBuy, so.price);
-        sNext0 = _nextIdOf(t);
-        sFree0 = _freeLen(t);
     }
 
     /// @dev The emptied level: the side tree's `removeTree`; the level itself is left in place, empty
@@ -456,14 +417,8 @@ contract SpecBookFormalTest is Test {
         assertEq(hd, bytes32(0));
         assertEq(tl, bytes32(0));
         assertEq(c, 0);
-        bytes32 t = _levelTree(so.isBuy, so.price);
-        // The emptied level stays in place: its tree is empty, its id counter and free ids are kept
-        // for reuse (priority mode frees the removed leaf's id).
-        assertEq(_rootOf(t), 0, "level tree root cleared");
-        assertEq(_nextIdOf(t), sNext0, "level tree nextNodeId kept");
-        assertEq(_freeLen(t), sFree0 + 1, "level tree freeIds kept, plus the freed leaf");
-
-        _checkRemoveTreeNodes(t, sLt, sKey);
+        // The emptied level stays in place: its queue is empty, its id counters and released ids are kept for reuse.
+        _checkRemoveTree(_levelTree(so.isBuy, so.price), sLt);
         assertEq(h.priorityOrderId(PID, so.isBuy, so.price, sKey), bytes32(0));
 
         _checkBitmap(false, true);
@@ -474,7 +429,7 @@ contract SpecBookFormalTest is Test {
         (,, uint32 c) = h.level(PID, so.isBuy, so.price);
         assertEq(c, sC0 - 1, "orderCount - 1");
 
-        _checkRemoveTree(_levelTree(so.isBuy, so.price), sLt, sKey);
+        _checkRemoveTree(_levelTree(so.isBuy, so.price), sLt);
         assertEq(h.priorityOrderId(PID, so.isBuy, so.price, sKey), bytes32(0));
 
         _checkBitmap(false, false);
@@ -489,39 +444,27 @@ contract SpecBookFormalTest is Test {
         }
     }
 
-    /// @dev `removeTree`'s node writes (`leaves[key]` cleared, the sibling re-parented, the
-    ///      grandparent's child pointer, the branch and leaf freed).
-    /// @dev A freed node's word: `Node.parent` links the id freed before it, the rest is kept.
-    function _linked(uint256 word, uint32 previous) internal pure returns (uint256) {
-        return (word & ~uint256(type(uint32).max)) | previous;
-    }
-
-    function _checkRemoveTreeNodes(bytes32 t, TreeSnap memory s, uint256 key) internal view {
-        assertEq(_leafOf(t, key), 0, "leaves[key] cleared");
-        uint32 beforeLeaf = s.leaf == s.root ? s.freeHead : s.branch;
-        assertEq(_node(t, s.leaf), _linked(s.leafWord, beforeLeaf), "freed leaf linked, rest retained");
-        if (s.leaf != s.root) {
-            assertEq(_node(t, s.branch), _linked(s.branchWord, s.freeHead), "freed branch linked, rest retained");
-            assertEq(_parent(t, s.sibling), s.gp, "sibling re-parented");
-            if (s.gp != 0) {
-                assertEq(s.gpLeft ? _left(t, s.gp) : _right(t, s.gp), s.sibling, "grandparent points at sibling");
-            }
-        }
-    }
-
-    /// @dev `removeTree t key` in full: node writes, root, nextNodeId and the free list.
-    function _checkRemoveTree(bytes32 t, TreeSnap memory s, uint256 key) internal view {
-        _checkRemoveTreeNodes(t, s, key);
-        assertEq(_nextIdOf(t), s.next, "nextNodeId kept");
-        if (s.leaf == s.root) {
+    /// @dev `removeTree` in full: the leaf and its branch released (linked to the id released before, the rest of the
+    ///      branch kept), the sibling re-parented, the grandparent or root pointed at it, the counters kept.
+    function _checkRemoveTree(bytes32 t, TreeSnap memory s) internal view {
+        assertEq(_countersOf(t), s.counters, "id counters kept");
+        assertEq(_headerField(t, 3), s.leaf, "leaf released");
+        assertEq(uint256(_idAt(t, s.leaf)), s.freeLeaf, "released leaf linked");
+        if (s.leaf | EligiblePrice.LEAF == s.root) {
             assertEq(_rootOf(t), 0, "root removed");
-            assertEq(_freeLen(t), s.freeLen + 1);
-            assertEq(_freeAt(t, s.freeLen), s.leaf);
-        } else {
-            assertEq(_rootOf(t), s.gp == 0 ? s.sibling : s.root, "root");
-            assertEq(_freeLen(t), s.freeLen + 2);
-            assertEq(_freeAt(t, s.freeLen), s.branch);
-            assertEq(_freeAt(t, s.freeLen + 1), s.leaf);
+            assertEq(_headerField(t, 5), s.freeBranch, "no branch released");
+            return;
+        }
+        assertEq(_headerField(t, 5), s.branch, "branch released");
+        assertEq(
+            _node(t, s.branch),
+            (s.branchWord & ~uint256(type(uint32).max)) | s.freeBranch,
+            "released branch linked, rest kept"
+        );
+        assertEq(_parentOf(t, s.sibling), s.gp, "sibling re-parented");
+        assertEq(_rootOf(t), s.gp == 0 ? s.sibling : s.root, "root");
+        if (s.gp != 0) {
+            assertEq(s.gpLeft ? _left(t, s.gp) : _right(t, s.gp), s.sibling, "grandparent points at sibling");
         }
     }
 
@@ -552,15 +495,17 @@ contract SpecBookFormalTest is Test {
             id,
             AsyncFiller.OrderInfo({
                 owner: address(uint160(x.junk)),
+                createdSequence: uint48(x.seq),
+                reprices: 0,
                 amountIn: uint128(x.junk >> 3),
                 amountOutMin: uint128(x.junk >> 5),
-                price: price,
+                price: uint24(price),
                 isBuy: x.isBuy,
                 zeroForOne: (x.junk >> 1) & 1 == 1,
                 sequence: x.seq,
-                reprices: 0,
                 priorityFee: x.fee,
-                createdSequence: uint48(x.seq)
+                leaf: 0,
+                parent: 0
             })
         );
         if (!perturb) return id;
@@ -576,14 +521,6 @@ contract SpecBookFormalTest is Test {
     function _prioKey(AsyncFiller.OrderInfo memory o) internal pure returns (uint128) {
         uint256 fee = o.priorityFee;
         return uint128((fee % 2 ** 64) * 2 ** 64 + (2 ** 64 - 1 - uint256(o.sequence)));
-    }
-
-    function _noZeroFree(bytes32 t) internal view returns (bool) {
-        uint256 len = _freeLen(t);
-        for (uint256 i; i < len; ++i) {
-            if (_freeAt(t, i) == 0) return false;
-        }
-        return true;
     }
 
     function testFuzz_AppendSpec_progress(ApIn memory x) public {
@@ -604,22 +541,27 @@ contract SpecBookFormalTest is Test {
 
     function testFuzz_AppendSpec_post(ApIn memory x) public {
         bytes32 id = _apSetup(x, false);
-        _presentVariant(id, x.kind % 3);
+        bool duplicate = _presentVariant(id, x.kind % 3);
         _snapTarget(id);
         sKey = _prioKey(so);
         _snapOrders(id, bytes32(0), bytes32(0));
         bytes32 lt = _levelTree(so.isBuy, so.price);
         bytes32 st = _sideBase(so.isBuy);
-        sLt = _snap(lt, sKey);
+        sLt = _snap(lt, 0);
         _snapBitmap(st, so.price);
-        assertTrue(_noZeroFree(lt), "no 0 on the priority free list");
+        if (duplicate) {
+            // The old tree kept a rank it already held. Sequences are unique, so the queue rejects one instead.
+            vm.expectRevert(bytes(""));
+            h.append(PID, id);
+            return;
+        }
         _allowOrder(id);
         _allowOrder(sTl0);
-        _allowLevel(so.isBuy, so.price, sKey);
+        _allowLevel(so.isBuy, so.price);
         _allowBitmap(st, so.price);
         allowed.push(h.bookSlot(PID));
         // other keys / prices whose leaves must be kept (the book's orders and one arbitrary key)
-        (uint256[] memory oKeys, uint32[] memory oLeaf) = _otherLeaves(lt, false, x.junk);
+        (uint256[] memory oKeys, uint32[] memory oLeaf) = _otherLeaves(x.junk);
 
         vm.record();
         h.append(PID, id);
@@ -631,10 +573,10 @@ contract SpecBookFormalTest is Test {
         _checkBitmap(true, sC0 == 0);
     }
 
-    /// @dev Variants that reach `TreeInserted.present`: (1) the new order's priority key equals a
+    /// @dev Variants that reached `TreeInserted.present`: (1) the new order's priority key equals a
     ///      resting order's at the same level (same sequence and fee); (2) the level's
     ///      count is zeroed while its price stays in the side's tree.
-    function _presentVariant(bytes32 id, uint8 v) internal {
+    function _presentVariant(bytes32 id, uint8 v) internal returns (bool duplicate) {
         AsyncFiller.OrderInfo memory o = h.order(PID, id);
         if (v == 1) {
             for (uint256 i; i < ids.length; ++i) {
@@ -644,7 +586,7 @@ contract SpecBookFormalTest is Test {
                     o.priorityFee = r.priorityFee;
 
                     h.setOrder(PID, id, o);
-                    return;
+                    return true;
                 }
             }
         } else if (v == 2) {
@@ -653,19 +595,15 @@ contract SpecBookFormalTest is Test {
         }
     }
 
-    function _otherLeaves(bytes32 t, bool prices, uint256 junk)
-        internal
-        view
-        returns (uint256[] memory keys, uint32[] memory leaves)
-    {
+    function _otherLeaves(uint256 junk) internal view returns (uint256[] memory keys, uint32[] memory leaves) {
         keys = new uint256[](ids.length + 1);
         leaves = new uint32[](ids.length + 1);
         for (uint256 i; i < ids.length; ++i) {
-            keys[i] = prices ? pre[ids[i]].price : _prioKey(pre[ids[i]]);
-            leaves[i] = _leafOf(t, keys[i]);
+            keys[i] = _prioKey(pre[ids[i]]);
+            leaves[i] = h.leafOf(PID, so.isBuy, so.price, uint128(keys[i]));
         }
-        keys[ids.length] = junk;
-        leaves[ids.length] = _leafOf(t, junk);
+        keys[ids.length] = uint128(junk);
+        leaves[ids.length] = h.leafOf(PID, so.isBuy, so.price, uint128(junk));
     }
 
     function _checkAppendLevel(bytes32 id, bytes32 lt, uint256[] memory oKeys, uint32[] memory oLeaf) internal view {
@@ -685,7 +623,8 @@ contract SpecBookFormalTest is Test {
         }
     }
 
-    /// @dev `TreeInserted t t' k`, with `others` checked on the given keys.
+    /// @dev `TreeInserted t t' k`, with `others` checked on the given keys: the new leaf reuses the newest released id
+    ///      or takes the next one, and no other order moves to another leaf.
     function _checkInserted(
         bytes32 t,
         TreeSnap memory s,
@@ -693,16 +632,15 @@ contract SpecBookFormalTest is Test {
         uint256[] memory others,
         uint32[] memory othersLeaf
     ) internal view {
-        if (s.leaf != 0) {
-            assertEq(_rootOf(t), s.root, "present: tree kept");
-            assertEq(_nextIdOf(t), s.next);
-            assertEq(_freeLen(t), s.freeLen);
-            assertEq(_leafOf(t, k), s.leaf);
-        }
         for (uint256 i; i < others.length; ++i) {
-            if (others[i] != k) assertEq(_leafOf(t, others[i]), othersLeaf[i], "other leaves kept");
+            if (others[i] == k) continue;
+            assertEq(h.leafOf(PID, so.isBuy, so.price, uint128(others[i])), othersLeaf[i], "other leaves kept");
         }
-        assertTrue(_leafOf(t, k) != 0, "added");
+        uint32 leaf = h.leafOf(PID, so.isBuy, so.price, uint128(k));
+        assertEq(leaf, s.freeLeaf != 0 ? s.freeLeaf : uint32(s.counters >> 32) + 1, "leaf id");
+        uint32 branch = h.order(PID, _idAt(t, leaf)).parent;
+        uint32 wantBranch = s.root == 0 ? 0 : s.freeBranch != 0 ? s.freeBranch : uint32(s.counters) + 1;
+        assertEq(branch, wantBranch, "branch id");
     }
 
     // ================================================================ bestAtPrice / level
@@ -721,12 +659,12 @@ contract SpecBookFormalTest is Test {
         price = pk < 3 ? _priceFor(x.isBuy, pk + 1) : uint128(x.junk);
     }
 
-    /// @dev `bestOf T highest` by the walk `BestOrder.firstLeaf` does (books here are small).
-    function _bestOf(bytes32 t, bool highest) internal view returns (bool found, uint128 key) {
+    /// @dev `bestOf T highest` by the walk `BestOrder.firstLeaf` does (books here are small), as the order's id.
+    function _bestOf(bytes32 t, bool highest) internal view returns (bytes32) {
         uint32 c = _rootOf(t);
-        if (c == 0) return (false, 0);
+        if (c == 0) return bytes32(0);
         for (uint256 i; i < 300; ++i) {
-            if (_isLeaf(t, c)) return (true, _nodePrice(t, c));
+            if (c & EligiblePrice.LEAF != 0) return _idAt(t, c ^ EligiblePrice.LEAF);
             c = highest ? _right(t, c) : _left(t, c);
         }
         revert("walk too long");
@@ -735,8 +673,7 @@ contract SpecBookFormalTest is Test {
     /// @notice formal/Refinement/Swarm/SpecBook.lean:213 — BestAtPriceSpec.priority: in priority mode bestAtPrice returns priorityOrderIds[key] for the key bestOf(level tree, highest) finds (key 0 on an empty tree) and writes nothing.
     function testFuzz_BestAtPriceSpec_priority(RdIn memory x) public {
         uint128 price = _rdSetup(x, 1);
-        (, uint128 key) = _bestOf(_levelTree(x.isBuy, price), true);
-        bytes32 want = h.priorityOrderId(PID, x.isBuy, price, key);
+        bytes32 want = _bestOf(_levelTree(x.isBuy, price), true);
         vm.record();
         assertEq(h.bestAtPrice(PID, x.isBuy, price), want);
         _assertNoWrites();
@@ -746,10 +683,7 @@ contract SpecBookFormalTest is Test {
     function testFuzz_LevelSpec_priority(RdIn memory x) public {
         uint128 price = _rdSetup(x, 1);
         bytes32 t = _levelTree(x.isBuy, price);
-        (bool hh, uint128 hk) = _bestOf(t, true);
-        (bool ht, uint128 tk) = _bestOf(t, false);
-        bytes32 wantHead = hh ? h.priorityOrderId(PID, x.isBuy, price, hk) : bytes32(0);
-        bytes32 wantTail = ht ? h.priorityOrderId(PID, x.isBuy, price, tk) : bytes32(0);
+        (bytes32 wantHead, bytes32 wantTail) = (_bestOf(t, true), _bestOf(t, false));
         uint32 c = _count(x.isBuy, price);
         vm.record();
         (bytes32 a, bytes32 b, uint32 d) = h.libLevel(PID, x.isBuy, price);

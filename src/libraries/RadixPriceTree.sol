@@ -25,7 +25,7 @@ library RadixPriceTree {
         /// @dev Head of the list of ids released by `remove`, linked through `Node.parent`; `_newNode` takes from
         ///      here before growing `nextNodeId`.
         uint32 freeHead;
-        /// @dev Entry count, kept by the caller (`AsyncFiller.PriceLevel`) to share this slot.
+        /// @dev Entry count, for a caller to keep in this slot.
         uint32 size;
         mapping(uint32 id => Node) nodes;
         mapping(uint128 price => uint32 id) leaves;

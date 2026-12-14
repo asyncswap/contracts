@@ -52,7 +52,7 @@ chain to the agreement, or send rescued funds there, until `getThreshold()` on t
 | --- | --- | --- |
 | Base | `0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7` | Yes, 2 of 3 (checked 2026-12-14) |
 | Robinhood Chain | same | Yes, 2 of 3 (checked 2026-12-14) |
-| Unichain | same, once deployed | **No** (checked 2026-12-13) |
+| Unichain | same | Yes, 2 of 3 (checked 2026-12-14) |
 | Arc | same | Yes, 2 of 3 (checked 2026-12-14) |
 
 Use `All` instead on the deployer address if future hooks should be covered without editing the agreement. When a

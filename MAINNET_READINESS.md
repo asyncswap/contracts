@@ -1,7 +1,7 @@
 # Mainnet readiness
 
-**Blocked: waiting for audit.** Scope: [`audit/AUDIT_SCOPE_11_05_26.md`](audit/AUDIT_SCOPE_11_05_26.md), frozen at
-`c9372ff9577ba3950fa321090a7bfb559fc964a4`. If `src/` or `script/` changes before the audit starts, re-freeze in a new dated scope.
+**Blocked: waiting for audit.** Scope: [`audit/AUDIT_SCOPE.md`](audit/AUDIT_SCOPE.md), frozen at
+`15609717090757d17a71119072dbe3a6999a3195`. If `src/` or `script/` changes before the audit starts, re-freeze and update that file.
 
 ## Confirm before broadcast
 
@@ -22,7 +22,7 @@ MEV tax gas is set per chain in `script/config/chains.json`.
 ## After the audit
 
 - [ ] Fix or acknowledge every finding, with a regression test for each fix.
-- [ ] Recheck contract sizes; AsyncMatching has 351 bytes and AsyncSwap has 417 bytes left under the 24,576-byte limit.
+- [ ] Recheck contract sizes; Router has 14 bytes, AsyncSwap 107 and AsyncMatching 475 left under the 24,576-byte limit.
 - [ ] Stress test at 100 transactions per block.
   Local one-sided block packing passed in interface PR #175. Additional
   [matching, liquidity, withdrawals and sustained-read tests](benchmarks/stress/README.md)

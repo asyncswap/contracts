@@ -1,7 +1,7 @@
 # Audit scope: Async Swap (2026-12-05)
 
-Supersedes the [2026-11-05 scope](AUDIT_SCOPE_11_05_26.md), which froze protocol code at `c9372ff`. Findings
-and dispositions from earlier reviews carry forward. Passing tests are validation evidence, not a security audit.
+The only audit scope. It replaces the earlier dated scopes, the last of which froze protocol code at `c9372ff`.
+Findings and dispositions from earlier reviews carry forward. Passing tests are validation evidence, not a security audit.
 
 - **Repository:** [asyncswap/contracts](https://github.com/asyncswap/contracts)
 - **Protocol code frozen at:** `15609717090757d17a71119072dbe3a6999a3195` on `main`
@@ -57,8 +57,11 @@ permissionless fillers (directly or by flash fill), or against the pool's own li
 - **Book.** Orders sit at v4 tick levels: a bounded outer bitmap, plus an inner Patricia priority tree ranking
   exact limit, then escrowed priority bid, then arrival. Exact rational limits decide crossing, at most eight pairs
   per call.
-- **Venue choice.** A new order goes first to whichever of the pool and the book offers the better price; see the
-  previous scope for the pool-first limit rules, which are unchanged.
+- **Venue choice.** A new order goes first to whichever of the pool and the book offers the better price
+  (`TickPrice.poolBeatsLevel`). If the pool's price beats the best opposite level (inside the dynamic-fee window,
+  counting the fee a fill back toward the reference would pay), the pool goes first, limited one tick short of that level and inside v4's price range, and the book
+  matches the rest. Otherwise the book goes first and the pool must take all of any remainder. A pool fill that
+  would leave no active liquidity reverts.
 - **Fees.** Book matches and filler fills take 0.02% from what each side receives. Pool fills pay LPs 0.02% and
   the protocol 0.01%, plus the backrun dynamic fee. Flash fills charge no pool fee.
 - **Settlement.** Proceeds are mostly claims, redeemed through `TokenClaims`, `NativeClaims` or
@@ -163,23 +166,67 @@ By design:
 
 - Makers cannot revoke the Router.
 - Priority bids and top-ups are non-refundable.
+- **A top-up is an additive action.** Repeating it in a new transaction spends the delta again. It resets fee-tier
+  age, not maker age, and does not invalidate a previously signed cancellation or reprice. A multicall can
+  commit a top-up even when matching succeeds with zero fills. These are explicit semantics, not fill guarantees.
 - Auction premiums go to the maker on top of the floor; book matches ignore them.
 - Proceeds are claims.
 - `MatchingEngine.sol` is not deployed.
 - `DeployWithdrawalRouter` is testnet-only.
 - Release items in `MAINNET_READINESS.md` are operational, not code findings.
 
+The 29 leads in the Pashov review and the leads in the LSP review are unconfirmed trails, not known issues:
+confirming or ruling out any of them is in scope.
+
 ## Previous reviews
+
+The pre-audit, Lee and Nethermind reports are in this folder; the others are linked at `2739d6c`, the last commit
+that tracks them. Every fix has a regression test, in
+`test/security/` (including `test/security/poc/` and `test/security/PashovFindings.t.sol`),
+`test/nethermind_auditagent/` or `test/formal/RoutingPoolImpact.t.sol`.
 
 | Report | Scope | Result |
 |---|---|---|
+| [Lee, 33 Labs](lee-audit.md) (2026-05-08) | Earlier design, never launched (`asyncswap/protocol`) | C-01, H-01..H-04, L-02, L-03, I-01 fixed; L-01 works as intended |
+| [H-05 follow-up](https://github.com/asyncswap/protocol/blob/dev/audits/H05-native-overpay-stranded.md) (2026-08-08) | Earlier design | H-05 fixed; native reentrancy hardening |
+| [AI-assisted review](https://github.com/asyncswap/protocol/blob/dev/audits/claude-audit.md) (2026-10-10) | Earlier design at `760699a` | M-01, M-02, L-01..L-03, I-01, I-03 fixed; I-02 acknowledged |
+| Pre-freeze review (2026-10-19) | Matching engine | Unpaid priority bid could freeze a pool: fixed in #9 |
+| [Nethermind AuditAgent 1](auditagent_report_1_ae602e60-d592-45ec-92ef-891968f087f0.md) (scan `ae602e60`) | `e04668e` | 12 findings and 2 related issues: all fixed except 8, acknowledged for the harness and fixed live; [status](auditagent_report_1_status.md) |
+| [Nethermind AuditAgent 2](auditagent_report_2_e73aa801-4ee2-4796-9bf6-5ee08d526d36.md) (scan `e73aa801`) | Exact pricing, repricing, cancels | 3 findings fixed; [status](auditagent_report_2_status.md) |
+| [Formal Mind swarm](https://github.com/asyncswap/contracts/blob/2739d6c/audit/formal-mind.md) | Routing | FM-01 (Medium): best-price routing bypassed better book liquidity; fixed in `550b463` ([report](https://github.com/asyncswap/contracts/blob/2739d6c/audit/FM-01-routing-pool-impact.md)) |
+| [LSP security review](https://github.com/asyncswap/contracts/blob/2739d6c/audit/lsp_security_review_2026-11-01.md) (2026-11-01) | `81ba6b8` | M-01, M-02, L-01, L-02 fixed; I-01 acknowledged |
+| [Pashov `solidity-auditor`](https://github.com/asyncswap/contracts/blob/2739d6c/audit/pashov_security_review_2026-11-01.md) (2026-11-01, 3 passes) | `7d09cfa` | 1, 2, 3, 8, 10, 11 fixed; 4, 5, 6, 7, 9 acknowledged |
 | [Pre-audit, Georgi Trachev](PRE_AUDIT_12_05_26.md) (2026-12-05) | `b7ab5daf` | C-01 fixed in #113; L-01 mitigated, L-02 and I-01 fixed in #114 |
-| Earlier reviews (33 Labs, Nethermind AuditAgent, Formal Mind, LSP, Pashov) | Up to `c9372ff` | See the [2026-11-05 scope](AUDIT_SCOPE_11_05_26.md#previous-reviews) |
+
+The findings of the Formal Mind, LSP and Pashov reviews, in full:
+
+| Review | ID | Severity | Finding | Status |
+|---|---|---|---|---|
+| Formal Mind | FM-01 | Medium | Best-price routing compares only the pool spot tick, then swaps the whole order through the pool | Fixed |
+| LSP | M-01 | Medium | A leftover signed `SetExecutor` grant from `swapWithSig` can undo a maker's revocation | Fixed |
+| LSP | M-02 | Medium | A front-run ask can force a new order onto the book at a worse price than the pool | Fixed |
+| LSP | L-01 | Low | A small partial match voids a maker's relayed cancel or reprice | Fixed |
+| LSP | L-02 | Low | Pool squatting before a token is deployed disables its asset floor | Fixed |
+| LSP | I-01 | Info | Fee rounding on dust remainders (only with minimums off) | Acknowledged |
+| Pashov | 1 | 90 | The backrun fee charges the whole output of a fill that crosses the reference tick | Fixed |
+| Pashov | 2 | 90 | A dust order at the end key turns off pool fills for the other side | Fixed |
+| Pashov | 3 | 85 | The venue choice ignores the dynamic fee | Fixed |
+| Pashov | 4 | 85 | A maker that sets itself as executor fills from the pool with no MEV tax | Acknowledged |
+| Pashov | 5 | 85 | A direct `updatePrice` makes an old order cross with no MEV tax | Acknowledged |
+| Pashov | 6 | 85 | Reprice plus `matchBook` pays no MEV tax | Acknowledged |
+| Pashov | 7 | 75 | Ceil rounding on a partial match makes the remainder's limit worse | Acknowledged |
+| Pashov | 8 | 75 | A pool-first fill parks the price in an empty range and freezes pool fills | Fixed |
+| Pashov | 9 | 75 | Any caller runs the hook's `matchBook` with no unlock and no Router | Acknowledged |
+| Pashov | 10 | 75 | A copied executor grant submitted first reverts the relayer's `swapWithSig` | Fixed |
+| Pashov | 11 | 75 | The pool-first limit stops one tick past the best resting price | Fixed |
+
+Pashov's column is the reviewer's confidence, not a severity.
 
 ## Testing
 
 At the freeze, `forge test` gives **1,291 passing, 0 failing, 0 skipped, 204 suites** (solc 0.8.26, optimizer 10,000 runs; run locally with `--skip script` on a newer Forge, see below). That includes:
 - the pinned Unichain fork tests;
+- the invariant suites, at 64 runs × depth 64 with fail-on-revert (`foundry.toml`);
 - the flash-fill, auction and reprice suites (`FlashFill*.t.sol`, `DutchAuction.t.sol`);
 - the pre-audit regressions (`test/security/poc/PremiumReentrancy.t.sol`, `MevTax.t.sol`, `FeeCollect.t.sol`);
 - the `test/formal/` bytecode checks. Their `setExecutor` refinements were updated in this freeze for the

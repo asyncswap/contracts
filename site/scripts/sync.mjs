@@ -1,6 +1,6 @@
 // Assemble the site's generated pages from the repository before `vocs dev` / `vocs build`:
 //   - docs/*.md                          -> generated src/pages/protocol/
-//   - audit/AUDIT_SCOPE_11_05_26.md       -> src/pages/audit/scope.md
+//   - audit/AUDIT_SCOPE.md                -> src/pages/audit/scope.md
 //   - `forge doc` (NatSpec in src/)       -> src/pages/reference/src/ + src/generated/reference-sidebar.ts
 // docs/ and audit/ stay the source of truth; everything written here is git-ignored.
 import { execFileSync } from 'node:child_process'
@@ -34,7 +34,7 @@ const routes = {
   'docs/dynamic-fee-ordering.md': '/protocol/dynamic-fee-ordering',
   'docs/deployments.md': '/deployments',
   'docs/governance.md': '/governance',
-  'audit/AUDIT_SCOPE_11_05_26.md': '/audit/scope',
+  'audit/AUDIT_SCOPE.md': '/audit/scope',
   'docs/safe-harbor.md': '/security/safe-harbor',
 }
 

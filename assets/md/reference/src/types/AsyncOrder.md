@@ -1,6 +1,6 @@
 # AsyncOrder
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/types/AsyncOrder.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/types/AsyncOrder.sol)
 
 Represents an async order for a swap in the Uniswap V4 pool.
 

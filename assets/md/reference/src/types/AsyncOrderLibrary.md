@@ -1,6 +1,6 @@
 # AsyncOrderLibrary
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/types/AsyncOrder.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/types/AsyncOrder.sol)
 
 **Title:** AsyncOrderLibrary
 
@@ -25,7 +25,7 @@ Stable identifier for an order, derived from its addressing fields.
 </i>
 
 ```solidity
-function orderId(AsyncOrder calldata order) internal view returns (bytes32);
+function orderId(AsyncOrder calldata order) internal view returns (bytes32 id);
 ```
 
 **Parameters**
@@ -38,4 +38,31 @@ function orderId(AsyncOrder calldata order) internal view returns (bytes32);
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| \<none> | `bytes32` |  |
+| id | `bytes32` |  |
+
+<a id="hashid-bytes32-address-bool-bytes32" />
+
+### hashId
+
+<i>
+  keccak256(abi.encode(block.chainid, poolId, owner, zeroForOne, salt)) without allocating memory.
+</i>
+
+```solidity
+function hashId(bytes32 poolId, address owner, bool zeroForOne, bytes32 salt) internal view returns (bytes32 id);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| poolId | `bytes32` |  |
+| owner | `address` |  |
+| zeroForOne | `bool` |  |
+| salt | `bytes32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| id | `bytes32` |  |

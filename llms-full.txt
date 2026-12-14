@@ -45,7 +45,7 @@ Sitemap:
 - [CurrencySettler](/reference/src/libraries/CurrencySettler): Production copy of v4-core's test-only `CurrencySettler`, using safe transfers so tokens that return no data from `transfer` / `transferFrom` (e.g. USDT) settle correctly.
 - [DutchAuction](/reference/src/libraries/DutchAuction): Linked module for Dutch auction orders. The order rests in the book at the maker's minimum output (the floor) the whole time. An auction adds a premium on top that only flash fillers pay: it starts at `startAmountOutMin - floor` and falls in a straight line to zero over `duration` blocks. After that the order is a plain good-till-cancelled order at the floor, with nothing to step and no keeper.
 - [DynamicFeeOrdering](/reference/src/libraries/DynamicFeeOrdering): Linked library called by `AsyncMatching` in the hook's context.
-- [EligiblePrice](/reference/src/libraries/EligiblePrice): Exact-price summaries on a priority-key radix tree.
+- [EligiblePrice](/reference/src/libraries/EligiblePrice): The orders of one price level: a radix tree on queue rank (highest bid first, then earliest) whose branches also summarize the most permissive exact limit below them.
 - [IncomingMatching](/reference/src/libraries/IncomingMatching): Fund a crossing arrival, match it in memory, then index only its remainder.
 - [MultiAsset](/reference/src/libraries/MultiAsset): Linked module for multi-asset trading: pool setup (including pools without the numeraire) and the hook's side of flash fills and of fills paid in ERC-6909 claims. Public library calls use DELEGATECALL, so escrow, books and the transient flash record stay in the hook.
 - [OrderSignatures](/reference/src/libraries/OrderSignatures): EIP-712 types for signed AsyncSwap actions. Every type spells out the maker, both tokens and the amounts so wallets render a readable message instead of opaque calldata.
@@ -1161,11 +1161,13 @@ and explicit modeling boundaries in `docs/priority_protocol/`. `PriorityPythonVe
 
 ## Maintenance, gas, and verification boundaries
 
-`EligiblePrice.sol` compares full 512-bit cross products and stores two-word exact bounds at
-priority-tree nodes. Append/remove repair the affected ancestor path. Every partial fill refreshes
-the bound even if neither the tick key nor the remaining fee changes. New storage is appended
-to each price level; existing live trees would need their summaries initialized before using this
-code. These local changes have not been deployed.
+`EligiblePrice.sol` is the queue of one price level: a radix tree on bid and arrival whose branches
+store the exact bound of the orders below them. Amounts are 128-bit, so comparing two limits takes
+two 256-bit products. An order costs the tree one slot for its id; its rank, its place in the tree
+and its exact limit are read from the order record, and only branches store a bound. Append and
+remove repair the affected ancestor path. Every partial fill refreshes the bounds even if neither
+the tick key nor the remaining fee changes. The storage layout differs from deployed hooks: it
+needs a new hook, not a reinterpretation of an existing book. It has not been deployed.
 
 The protocol-controlled index work is O(128 M) for M matches. Eight is the existing per-call cap,
 not a per-transaction cap. Token code and external settlement costs are outside this structural
@@ -2339,7 +2341,7 @@ match the code on `main`. Each page links to its source file.
 
 # AsyncSwap
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/AsyncSwap.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/AsyncSwap.sol)
 
 **Inherits:** [BaseHook](/reference/src/BaseHook), EIP712
 
@@ -3884,7 +3886,7 @@ struct UserParams {
 
 # FeeVault
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/FeeVault.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/FeeVault.sol)
 
 Holds and redeems protocol fee claims, never maker escrow.
 
@@ -4017,7 +4019,7 @@ error ZeroAddress();
 
 # ImmutableState
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/ImmutableState.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/ImmutableState.sol)
 
 **Title:** Immutable State
 
@@ -4069,7 +4071,7 @@ error NotPoolManager();
 
 # MatchingEngine
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/MatchingEngine.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/MatchingEngine.sol)
 
 **Title:** MatchingEngine
 
@@ -4542,7 +4544,7 @@ struct Book {
 
 # NativeClaims
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/NativeClaims.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/NativeClaims.sol)
 
 Redeems the caller's PoolManager native ETH claims to a chosen recipient.
 
@@ -4664,7 +4666,7 @@ error ReentrantRedemption();
 
 # Router
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/Router.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/Router.sol)
 
 **Inherits:** EIP712, Multicall
 
@@ -5441,7 +5443,7 @@ enum ActionType {
 
 # RouterFlashFills
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/RouterFlashFills.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/RouterFlashFills.sol)
 
 **Inherits:** [IAsyncSwapCallback](/reference/src/interfaces/IAsyncSwapCallback)
 
@@ -5917,7 +5919,7 @@ error MevTaxUnpaid(uint256 owed);
 
 # TokenClaims
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/TokenClaims.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/TokenClaims.sol)
 
 Redeems the caller's PoolManager currency claims to a chosen recipient.
 
@@ -6041,7 +6043,7 @@ error ReentrantRedemption();
 
 # BaseHook
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/BaseHook.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/BaseHook.sol)
 
 **Inherits:** IHooks, [ImmutableState](/reference/src/ImmutableState)
 
@@ -6701,7 +6703,7 @@ error HookNotImplemented();
 
 # IFeeOwner
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/FeeVault.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/FeeVault.sol)
 
 ## Functions
 
@@ -6721,7 +6723,7 @@ function owner() external view returns (address);
 
 # IAsyncSwapCallback
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/interfaces/IAsyncSwapCallback.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/interfaces/IAsyncSwapCallback.sol)
 
 **Title:** IAsyncSwapCallback
 
@@ -6838,7 +6840,7 @@ function mevTaxOwed() external view returns (uint256);
 
 # IAsyncSwapFlashFiller
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/interfaces/IAsyncSwapFlashFiller.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/interfaces/IAsyncSwapFlashFiller.sol)
 
 **Title:** IAsyncSwapFlashFiller
 
@@ -6879,7 +6881,7 @@ function asyncSwapFlashFill(AsyncOrder calldata order, uint256 amountIn, uint256
 
 # ISignatureTransfer
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/interfaces/ISignatureTransfer.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/interfaces/ISignatureTransfer.sol)
 
 **Title:** ISignatureTransfer
 
@@ -6972,7 +6974,7 @@ struct SignatureTransferDetails {
 
 # IIncomingLiquidity
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/IncomingMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/IncomingMatching.sol)
 
 <i>
   The hook's existing self-call boundary rolls back a failed LP attempt atomically.
@@ -6998,7 +7000,7 @@ function fillOrderFromPoolLiquidity(AsyncOrder calldata order, bytes32 id, uint1
 
 # AsyncFiller
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/AsyncFiller.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/AsyncFiller.sol)
 
 **Title:** AsyncFiller
 
@@ -7112,6 +7114,33 @@ function tradeFee(uint256 amount) internal pure returns (uint256);
 | Name | Type | Description |
 | ---- | ---- | ----------- |
 | amount | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint256` |  |
+
+<a id="muldivup-uint256-uint256-uint256" />
+
+### mulDivUp
+
+<i>
+  a \* b / c, rounded up. Amounts are 128-bit (`OrderInfo`), so the product fits in 256 bits; checked
+  arithmetic reverts on any misuse.
+</i>
+
+```solidity
+function mulDivUp(uint256 a, uint256 b, uint256 c) internal pure returns (uint256);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| a | `uint256` |  |
+| b | `uint256` |  |
+| c | `uint256` |  |
 
 **Returns**
 
@@ -7296,18 +7325,22 @@ function level(Book storage book, bool isBuy, uint128 price)
 | tail | `bytes32` |  |
 | orderCount | `uint32` |  |
 
-<a id="bestatprice-book-bool-uint128" />
+<a id="bestatprice-state-book-bool-uint128" />
 
 ### bestAtPrice
 
 ```solidity
-function bestAtPrice(Book storage book, bool isBuy, uint128 price) internal view returns (bytes32 id);
+function bestAtPrice(State storage self, Book storage book, bool isBuy, uint128 price)
+        internal
+        view
+        returns (bytes32 id);
 ```
 
 **Parameters**
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
+| self | `State` |  |
 | book | `Book` |  |
 | isBuy | `bool` |  |
 | price | `uint128` |  |
@@ -7569,6 +7602,25 @@ function cancel(
 | hook | `address` |  |
 | executor | `address` |  |
 
+<a id="_store-orderinfo-orderinfo" />
+
+### \_store
+
+<i>
+  Write a whole record, one store per slot.
+</i>
+
+```solidity
+function _store(OrderInfo storage order, OrderInfo memory info) internal;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| order | `OrderInfo` |  |
+| info | `OrderInfo` |  |
+
 <a id="_append-state-book-bytes32" />
 
 ### \_append
@@ -7601,27 +7653,6 @@ function _remove(State storage self, Book storage book, bytes32 id) internal;
 | book | `Book` |  |
 | id | `bytes32` |  |
 
-<a id="_prioritykey-uint64-uint64" />
-
-### \_priorityKey
-
-```solidity
-function _priorityKey(uint64 priorityFee, uint64 sequence) private pure returns (uint128);
-```
-
-**Parameters**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| priorityFee | `uint64` |  |
-| sequence | `uint64` |  |
-
-**Returns**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| \<none> | `uint128` |  |
-
 <a id="refreshexactprice-state-book-bytes32" />
 
 ### refreshExactPrice
@@ -7642,58 +7673,12 @@ function refreshExactPrice(State storage self, Book storage book, bytes32 id) in
 | book | `Book` |  |
 | id | `bytes32` |  |
 
-<a id="exactprice-orderinfo" />
-
-### exactPrice
-
-```solidity
-function exactPrice(OrderInfo storage order) internal view returns (EligiblePrice.Ratio memory);
-```
-
-**Parameters**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| order | `OrderInfo` |  |
-
-**Returns**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| \<none> | `EligiblePrice.Ratio` |  |
-
-<a id="eligibleatprice-book-bool-uint128-eligibleprice-ratio" />
-
-### eligibleAtPrice
-
-```solidity
-function eligibleAtPrice(Book storage book, bool isBuy, uint128 price, EligiblePrice.Ratio memory limit)
-        internal
-        view
-        returns (bytes32);
-```
-
-**Parameters**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| book | `Book` |  |
-| isBuy | `bool` |  |
-| price | `uint128` |  |
-| limit | `EligiblePrice.Ratio` |  |
-
-**Returns**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| \<none> | `bytes32` |  |
-
-<a id="mostpermissiveatprice-book-bool-uint128" />
+<a id="mostpermissiveatprice-state-book-bool-uint128" />
 
 ### mostPermissiveAtPrice
 
 ```solidity
-function mostPermissiveAtPrice(Book storage book, bool isBuy, uint128 price)
+function mostPermissiveAtPrice(State storage self, Book storage book, bool isBuy, uint128 price)
         internal
         view
         returns (EligiblePrice.Ratio memory);
@@ -7703,6 +7688,7 @@ function mostPermissiveAtPrice(Book storage book, bool isBuy, uint128 price)
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
+| self | `State` |  |
 | book | `Book` |  |
 | isBuy | `bool` |  |
 | price | `uint128` |  |
@@ -7726,7 +7712,7 @@ function mostPermissiveAtPrice(Book storage book, bool isBuy, uint128 price)
 function _priceKey(bool isBuy, bool zeroForOne, uint256 amountIn, uint256 amountOut)
         internal
         pure
-        returns (uint128);
+        returns (uint24);
 ```
 
 **Parameters**
@@ -7742,7 +7728,7 @@ function _priceKey(bool isBuy, bool zeroForOne, uint256 amountIn, uint256 amount
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| \<none> | `uint128` |  |
+| \<none> | `uint24` |  |
 
 ## Events
 
@@ -7936,22 +7922,34 @@ error PriorityFeeNeedsNumeraire();
 Open-order record. Filler fills are full-order; direct matches can reduce it
 partially while keeping the remaining input in escrow.
 
+<i>
+  Three storage slots; reorder only with the packing in mind: `EligiblePrice`, `_store` and
+  `IncomingMatching`'s staging depend on it. The queue rank is the bid, then the sequence (see
+  `EligiblePrice`), so an order must leave the queue (`_remove`) before either changes.
+</i>
+
 ```solidity
 struct OrderInfo {
+        // slot 0
         address owner;
-        uint256 amountIn;
-        uint256 amountOutMin;
-        uint128 price;
-        bool isBuy;
-        bool zeroForOne;
-        uint64 sequence;
+        /// @dev Immutable settlement age; repricing only resets queue sequence. 2^48 orders per pool is out of reach.
+        uint48 createdSequence;
         /// @dev Maker reprices so far; signed reprices commit to it (`OrderSignatures.hashUpdatePrice`).
         uint32 reprices;
+        bool isBuy;
+        bool zeroForOne;
+        // slot 1
+        uint128 amountIn;
+        uint128 amountOutMin;
+        // slot 2
+        uint64 sequence;
         /// @dev The bid, escrowed as hook claims since the order was created.
         uint64 priorityFee;
-        uint128 priorityKey;
-        /// @dev Immutable settlement age; repricing only resets queue sequence.
-        uint64 createdSequence;
+        /// @dev `_priceKey`: at most 2 * MAX_TICK + 1.
+        uint24 price;
+        /// @dev Position in the price level's queue, written by `EligiblePrice` only.
+        uint32 leaf;
+        uint32 parent;
     }
 ```
 
@@ -7960,29 +7958,34 @@ struct OrderInfo {
 | Name | Type | Description |
 | ---- | ---- | ----------- |
 | owner | `address` |  |
-| amountIn | `uint256` |  |
-| amountOutMin | `uint256` |  |
-| price | `uint128` |  |
+| createdSequence | `uint48` |  |
+| reprices | `uint32` |  |
 | isBuy | `bool` |  |
 | zeroForOne | `bool` |  |
+| amountIn | `uint128` |  |
+| amountOutMin | `uint128` |  |
 | sequence | `uint64` |  |
-| reprices | `uint32` |  |
 | priorityFee | `uint64` |  |
-| priorityKey | `uint128` |  |
-| createdSequence | `uint64` |  |
+| price | `uint24` |  |
+| leaf | `uint32` |  |
+| parent | `uint32` |  |
 
 ### PriceLevel
 
 <i>
-  Orders at one price, highest bid first, then earliest.
+  Orders at one price, highest bid first, then earliest. `EligiblePrice` owns every field.
 </i>
 
 ```solidity
 struct PriceLevel {
-        uint32 orderCount;
-        RadixPriceTree.Tree priorityOrders;
-        mapping(uint128 priorityKey => bytes32 orderId) priorityOrderIds;
-        mapping(uint32 nodeId => EligiblePrice.Ratio) exactBounds;
+        uint32 root;
+        uint32 size;
+        uint32 nextLeaf;
+        uint32 freeLeaf;
+        uint32 nextBranch;
+        uint32 freeBranch;
+        mapping(uint32 leaf => bytes32 orderId) orderIds;
+        mapping(uint32 branch => EligiblePrice.Branch) branches;
     }
 ```
 
@@ -7990,10 +7993,14 @@ struct PriceLevel {
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| orderCount | `uint32` |  |
-| priorityOrders | `RadixPriceTree.Tree` |  |
-| priorityOrderIds | `mapping(uint128 priorityKey => bytes32 orderId)` |  |
-| exactBounds | `mapping(uint32 nodeId => EligiblePrice.Ratio)` |  |
+| root | `uint32` |  |
+| size | `uint32` |  |
+| nextLeaf | `uint32` |  |
+| freeLeaf | `uint32` |  |
+| nextBranch | `uint32` |  |
+| freeBranch | `uint32` |  |
+| orderIds | `mapping(uint32 leaf => bytes32 orderId)` |  |
+| branches | `mapping(uint32 branch => EligiblePrice.Branch)` |  |
 
 ### MatchAmounts
 
@@ -8101,7 +8108,7 @@ struct Book {
 
 # AsyncMatching
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/AsyncMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/AsyncMatching.sol)
 
 Linked matching module operating on the hook's order and radix-book storage.
 
@@ -8764,7 +8771,7 @@ cross  \<=>  buyIn/buyOut >= sellOut/sellIn  \<=>  buyIn*sellIn >= sellOut*buyOu
 \<=>  floor(buyIn\*sellIn / sellOut) >= buyOut   (sellOut, buyOut are nonzero).
 
 An exact tie counts as a cross. With equal keys the quotient is on the order of
-`buyOut`, so the `mulDiv` cannot overflow for escrowable amounts.
+`buyOut`; 128-bit amounts keep the product within 256 bits.
 
 ```solidity
 function _crosses(
@@ -8974,7 +8981,7 @@ struct UpdateParams {
 
 # ClaimTransfers
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/ClaimTransfers.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/ClaimTransfers.sol)
 
 <i>
   At most 16 makers and the FeeVault can each receive two currencies in eight matches.
@@ -9054,7 +9061,7 @@ struct Batch {
 
 # CurrencySettler
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/CurrencySettler.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/CurrencySettler.sol)
 
 **Title:** CurrencySettler
 
@@ -9105,7 +9112,7 @@ function take(Currency currency, IPoolManager manager, address recipient, uint25
 
 # DutchAuction
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/DutchAuction.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/DutchAuction.sol)
 
 **Title:** DutchAuction
 
@@ -9289,7 +9296,7 @@ struct Auction {
 
 # DynamicFeeOrdering
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/DynamicFeeOrdering.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/DynamicFeeOrdering.sol)
 
 **Title:** Dynamic fee ordering on pool-liquidity fills
 
@@ -9437,14 +9444,104 @@ event PoolPriceObserved(
 
 # EligiblePrice
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/EligiblePrice.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/EligiblePrice.sol)
 
-Exact-price summaries on a priority-key radix tree.
+The orders of one price level: a radix tree on queue rank (highest bid first, then earliest) whose
+branches also summarize the most permissive exact limit below them.
 
 <i>
-  A buy subtree stores its maximum limit; a sell subtree its minimum.
-  This is an existence certificate, not an approximation of an order's limit.
+  A buy subtree's bound is its maximum limit; a sell subtree's its minimum. This is an existence certificate,
+  not an approximation of an order's limit.
 </i>
+
+A leaf is one slot, `PriceLevel.orderIds[leaf]`. Everything else about it is in the order itself: its rank,
+leaf id and parent share `OrderInfo` slot 2, and its exact limit is slot 1. Branches take two slots: the
+node and the bound. References to a child carry `LEAF` when the child is a leaf; ids start at 1, so a zero
+reference is empty. Released leaf ids are linked through `orderIds`, released branch ids through `parent`.
+
+## Constants
+
+### LEAF
+
+<i>
+  Set on a reference to a leaf.
+</i>
+
+```solidity
+uint32 internal constant LEAF = 1 << 31;
+```
+
+### ROOT
+
+```solidity
+uint256 private constant ROOT = 0;
+```
+
+### SIZE
+
+```solidity
+uint256 private constant SIZE = 32;
+```
+
+### NEXT_LEAF
+
+```solidity
+uint256 private constant NEXT_LEAF = 64;
+```
+
+### FREE_LEAF
+
+```solidity
+uint256 private constant FREE_LEAF = 96;
+```
+
+### NEXT_BRANCH
+
+```solidity
+uint256 private constant NEXT_BRANCH = 128;
+```
+
+### FREE_BRANCH
+
+```solidity
+uint256 private constant FREE_BRANCH = 160;
+```
+
+### PARENT
+
+```solidity
+uint256 private constant PARENT = 0;
+```
+
+### LEFT
+
+```solidity
+uint256 private constant LEFT = 32;
+```
+
+### RIGHT
+
+```solidity
+uint256 private constant RIGHT = 64;
+```
+
+### BIT
+
+```solidity
+uint256 private constant BIT = 96;
+```
+
+### ORDER_LEAF
+
+```solidity
+uint256 private constant ORDER_LEAF = 152;
+```
+
+### ORDER_PARENT
+
+```solidity
+uint256 private constant ORDER_PARENT = 184;
+```
 
 ## Functions
 
@@ -9453,7 +9550,7 @@ Exact-price summaries on a priority-key radix tree.
 ### le
 
 <i>
-  Exact comparison of positive-denominator ratios using two 512-bit products.
+  Exact comparison of positive-denominator ratios with 128-bit terms, so neither product can overflow 256 bits.
 </i>
 
 ```solidity
@@ -9473,16 +9570,21 @@ function le(Ratio memory a, Ratio memory b) internal pure returns (bool result);
 | ---- | ---- | ----------- |
 | result | `bool` |  |
 
-<a id="refresh-radixpricetree-tree-mapping-uint32-ratio-uint128-ratio-bool" />
+<a id="insert-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32-bool" />
 
-### refresh
+### insert
+
+Queue order `id` under the rank, and with the limit, its record holds.
+
+<i>
+  Ranks are unique in a book: every (re)entry takes a fresh sequence, or returns under the one it had.
+</i>
 
 ```solidity
-function refresh(
-        RadixPriceTree.Tree storage tree,
-        mapping(uint32 => Ratio) storage bounds,
-        uint128 rank,
-        Ratio memory price,
+function insert(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        bytes32 id,
         bool isBuy
     ) public;
 ```
@@ -9491,41 +9593,194 @@ function refresh(
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| tree | `RadixPriceTree.Tree` |  |
-| bounds | `mapping(uint32 => Ratio)` |  |
-| rank | `uint128` |  |
-| price | `Ratio` |  |
+| level | `AsyncFiller.PriceLevel` |  |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| id | `bytes32` |  |
 | isBuy | `bool` |  |
 
-<a id="remove-radixpricetree-tree-mapping-uint32-ratio-uint128-bool" />
+<a id="remove-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32-bool" />
 
 ### remove
 
+Take order `id` out of the queue.
+
 ```solidity
-function remove(RadixPriceTree.Tree storage tree, mapping(uint32 => Ratio) storage bounds, uint128 rank, bool isBuy)
-        public;
+function remove(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        bytes32 id,
+        bool isBuy
+    ) public;
 ```
 
 **Parameters**
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| tree | `RadixPriceTree.Tree` |  |
-| bounds | `mapping(uint32 => Ratio)` |  |
-| rank | `uint128` |  |
+| level | `AsyncFiller.PriceLevel` |  |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| id | `bytes32` |  |
 | isBuy | `bool` |  |
 
-<a id="_repair-radixpricetree-tree-mapping-uint32-ratio-uint32-bool-bool" />
+<a id="refresh-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32-bool" />
+
+### refresh
+
+Update the bounds above a queued order whose amounts changed in place (a partial fill).
+
+```solidity
+function refresh(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        bytes32 id,
+        bool isBuy
+    ) public;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| id | `bytes32` |  |
+| isBuy | `bool` |  |
+
+<a id="_split-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-uint256-bytes32-uint32-bool" />
+
+### \_split
+
+<i>
+  Add order `id` as the new leaf `ref` to a nonempty tree: place a branch where its rank leaves the existing
+  paths. Returns the updated header and the new branch.
+</i>
+
+```solidity
+function _split(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        uint256 header,
+        bytes32 id,
+        uint32 ref,
+        bool isBuy
+    ) private returns (uint256, uint32 branch);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| header | `uint256` |  |
+| id | `bytes32` |  |
+| ref | `uint32` |  |
+| isBuy | `bool` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint256` |  |
+| branch | `uint32` |  |
+
+<a id="_improve-asyncfiller-pricelevel-uint32-uint256-bool" />
+
+### \_improve
+
+<i>
+  Adding an order can only improve the bounds above it, up to the first that is already at least as good.
+  The new branch starts from its other child's.
+</i>
+
+```solidity
+function _improve(AsyncFiller.PriceLevel storage level, uint32 cursor, uint256 limit, bool isBuy) private;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| cursor | `uint32` |  |
+| limit | `uint256` |  |
+| isBuy | `bool` |  |
+
+<a id="_locate-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-uint32-uint32-uint128" />
+
+### \_locate
+
+<i>
+  Where a leaf of `rank` goes: above `cursor`, in a branch whose node word (parent included) is `node`.
+</i>
+
+```solidity
+function _locate(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        uint32 root,
+        uint32 ref,
+        uint128 rank
+    ) private view returns (uint32 cursor, uint256 node);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| root | `uint32` |  |
+| ref | `uint32` |  |
+| rank | `uint128` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| cursor | `uint32` |  |
+| node | `uint256` |  |
+
+<a id="_newbranch-asyncfiller-pricelevel-uint256" />
+
+### \_newBranch
+
+```solidity
+function _newBranch(AsyncFiller.PriceLevel storage level, uint256 header)
+        private
+        view
+        returns (uint256, uint32 branch);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| header | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint256` |  |
+| branch | `uint32` |  |
+
+<a id="_repair-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-uint32-bool" />
 
 ### \_repair
 
+<i>
+  Recompute bounds from `cursor` to the root. Only one subtree changed: once a bound is unchanged, every
+  ancestor sees the same pair of children as before.
+</i>
+
 ```solidity
 function _repair(
-        RadixPriceTree.Tree storage tree,
-        mapping(uint32 => Ratio) storage bounds,
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
         uint32 cursor,
-        bool isBuy,
-        bool forceFirst
+        bool isBuy
     ) private;
 ```
 
@@ -9533,26 +9788,325 @@ function _repair(
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| tree | `RadixPriceTree.Tree` |  |
-| bounds | `mapping(uint32 => Ratio)` |  |
+| level | `AsyncFiller.PriceLevel` |  |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
 | cursor | `uint32` |  |
 | isBuy | `bool` |  |
-| forceFirst | `bool` |  |
 
-<a id="_eligible-ratio-ratio-bool" />
+<a id="_replacechild-asyncfiller-pricelevel-uint32-uint32-uint32" />
 
-### \_eligible
+### \_replaceChild
+
+<i>
+  Point branch `parent` at `newChild` where it pointed at `oldChild`.
+</i>
 
 ```solidity
-function _eligible(Ratio memory bound, Ratio memory limit, bool isBuy) private pure returns (bool);
+function _replaceChild(AsyncFiller.PriceLevel storage level, uint32 parent, uint32 oldChild, uint32 newChild)
+        private;
 ```
 
 **Parameters**
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| bound | `Ratio` |  |
+| level | `AsyncFiller.PriceLevel` |  |
+| parent | `uint32` |  |
+| oldChild | `uint32` |  |
+| newChild | `uint32` |  |
+
+<a id="_setparent-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-uint32-uint32" />
+
+### \_setParent
+
+```solidity
+function _setParent(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        uint32 ref,
+        uint32 parent
+    ) private;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| ref | `uint32` |  |
+| parent | `uint32` |  |
+
+<a id="_nextid-uint256-uint256" />
+
+### \_nextId
+
+```solidity
+function _nextId(uint256 header, uint256 counter) private pure returns (uint32 id);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| header | `uint256` |  |
+| counter | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| id | `uint32` |  |
+
+<a id="best-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-ratio-bool" />
+
+### best
+
+The order with the highest rank among those crossing `limit` (zero if none), in at most 128 branches.
+
+<i>
+  Right children have greater ranks. No backtracking or linear scan.
+</i>
+
+```solidity
+function best(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        Ratio memory limit,
+        bool isBuy
+    ) internal view returns (bytes32 id);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
 | limit | `Ratio` |  |
+| isBuy | `bool` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| id | `bytes32` |  |
+
+<a id="extreme-asyncfiller-pricelevel-bool" />
+
+### extreme
+
+The order with the highest or lowest rank, zero when the level is empty.
+
+```solidity
+function extreme(AsyncFiller.PriceLevel storage level, bool highest) internal view returns (bytes32 id);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| highest | `bool` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| id | `bytes32` |  |
+
+<a id="mostpermissive-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-bool" />
+
+### mostPermissive
+
+The most permissive exact limit in the level, zero when it is empty.
+
+```solidity
+function mostPermissive(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        bool isBuy
+    ) internal view returns (Ratio memory);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| isBuy | `bool` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `Ratio` |  |
+
+<a id="_bound-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-uint32-bool" />
+
+### \_bound
+
+<i>
+  `Ratio` word of a child: numerator in the low 128 bits, denominator in the high.
+</i>
+
+```solidity
+function _bound(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        uint32 ref,
+        bool isBuy
+    ) private view returns (uint256 word);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| ref | `uint32` |  |
+| isBuy | `bool` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| word | `uint256` |  |
+
+<a id="_branchbound-asyncfiller-pricelevel-uint32" />
+
+### \_branchBound
+
+```solidity
+function _branchBound(AsyncFiller.PriceLevel storage level, uint32 id) private view returns (uint256 word);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| id | `uint32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| word | `uint256` |  |
+
+<a id="_setbound-asyncfiller-pricelevel-uint32-uint256" />
+
+### \_setBound
+
+```solidity
+function _setBound(AsyncFiller.PriceLevel storage level, uint32 id, uint256 word) private;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| id | `uint32` |  |
+| word | `uint256` |  |
+
+<a id="_limit-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32-bool" />
+
+### \_limit
+
+<i>
+  An order's exact limit, numeraire per asset. `OrderInfo` slot 1 is amountIn (low) | amountOutMin (high):
+  a buy's ratio as it is, a sell's inverted.
+</i>
+
+```solidity
+function _limit(mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders, bytes32 id, bool isBuy)
+        private
+        view
+        returns (uint256 word);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| id | `bytes32` |  |
+| isBuy | `bool` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| word | `uint256` |  |
+
+<a id="_le-uint256-uint256" />
+
+### \_le
+
+<i>
+  `le` on ratio words.
+</i>
+
+```solidity
+function _le(uint256 a, uint256 b) private pure returns (bool result);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| a | `uint256` |  |
+| b | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| result | `bool` |  |
+
+<a id="_best-uint256-uint256-bool" />
+
+### \_best
+
+<i>
+  The more permissive limit, `a` on a tie.
+</i>
+
+```solidity
+function _best(uint256 a, uint256 b, bool isBuy) private pure returns (uint256);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| a | `uint256` |  |
+| b | `uint256` |  |
+| isBuy | `bool` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint256` |  |
+
+<a id="_eligible-uint256-uint256-bool" />
+
+### \_eligible
+
+```solidity
+function _eligible(uint256 bound, uint256 limit, bool isBuy) private pure returns (bool);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| bound | `uint256` |  |
+| limit | `uint256` |  |
 | isBuy | `bool` |  |
 
 **Returns**
@@ -9561,40 +10115,224 @@ function _eligible(Ratio memory bound, Ratio memory limit, bool isBuy) private p
 | ---- | ---- | ----------- |
 | \<none> | `bool` |  |
 
-<a id="best-radixpricetree-tree-mapping-uint32-ratio-ratio-bool" />
+<a id="_rank-uint256" />
 
-### best
-
-Highest priority key among orders crossing `limit`, in at most 128 branches.
+### \_rank
 
 <i>
-  Right children have greater priority keys. No backtracking or linear scan.
+  The queue rank from `OrderInfo` slot 2: the bid, then the complement of the sequence.
 </i>
 
 ```solidity
-function best(
-        RadixPriceTree.Tree storage tree,
-        mapping(uint32 => Ratio) storage bounds,
-        Ratio memory limit,
-        bool isBuy
-    ) internal view returns (bool found, uint128 rank);
+function _rank(uint256 order) internal pure returns (uint128);
 ```
 
 **Parameters**
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| tree | `RadixPriceTree.Tree` |  |
-| bounds | `mapping(uint32 => Ratio)` |  |
-| limit | `Ratio` |  |
-| isBuy | `bool` |  |
+| order | `uint256` |  |
 
 **Returns**
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| found | `bool` |  |
+| \<none> | `uint128` |  |
+
+<a id="_child-uint256-uint128" />
+
+### \_child
+
+<i>
+  The child of a branch on `rank`'s side.
+</i>
+
+```solidity
+function _child(uint256 node, uint128 rank) private pure returns (uint32);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| node | `uint256` |  |
 | rank | `uint128` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint32` |  |
+
+<a id="_field-uint256-uint256" />
+
+### \_field
+
+```solidity
+function _field(uint256 word, uint256 shift) private pure returns (uint32);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| word | `uint256` |  |
+| shift | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint32` |  |
+
+<a id="_set-uint256-uint256-uint32" />
+
+### \_set
+
+```solidity
+function _set(uint256 word, uint256 shift, uint32 value) private pure returns (uint256 result);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| word | `uint256` |  |
+| shift | `uint256` |  |
+| value | `uint32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| result | `uint256` |  |
+
+<a id="_header-asyncfiller-pricelevel" />
+
+### \_header
+
+```solidity
+function _header(AsyncFiller.PriceLevel storage level) private view returns (uint256 word);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| word | `uint256` |  |
+
+<a id="_setheader-asyncfiller-pricelevel-uint256" />
+
+### \_setHeader
+
+```solidity
+function _setHeader(AsyncFiller.PriceLevel storage level, uint256 word) private;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| word | `uint256` |  |
+
+<a id="_node-asyncfiller-pricelevel-uint32" />
+
+### \_node
+
+```solidity
+function _node(AsyncFiller.PriceLevel storage level, uint32 id) private view returns (uint256 word);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| id | `uint32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| word | `uint256` |  |
+
+<a id="_setnode-asyncfiller-pricelevel-uint32-uint256" />
+
+### \_setNode
+
+```solidity
+function _setNode(AsyncFiller.PriceLevel storage level, uint32 id, uint256 word) private;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| id | `uint32` |  |
+| word | `uint256` |  |
+
+<a id="_queueword-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32" />
+
+### \_queueWord
+
+```solidity
+function _queueWord(mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders, bytes32 id)
+        private
+        view
+        returns (uint256 word);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| id | `bytes32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| word | `uint256` |  |
+
+<a id="_setqueueword-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32-uint256" />
+
+### \_setQueueWord
+
+```solidity
+function _setQueueWord(mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders, bytes32 id, uint256 word)
+        private;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| id | `bytes32` |  |
+| word | `uint256` |  |
+
+## Errors
+
+### OrderNotQueued
+
+```solidity
+error OrderNotQueued();
+```
+
+### NodeIdOverflow
+
+```solidity
+error NodeIdOverflow();
+```
 
 ## Structs
 
@@ -9602,8 +10340,8 @@ function best(
 
 ```solidity
 struct Ratio {
-        uint256 numerator;
-        uint256 denominator;
+        uint128 numerator;
+        uint128 denominator;
     }
 ```
 
@@ -9611,12 +10349,34 @@ struct Ratio {
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| numerator | `uint256` |  |
-| denominator | `uint256` |  |
+| numerator | `uint128` |  |
+| denominator | `uint128` |  |
+
+### Branch
+
+```solidity
+struct Branch {
+        uint32 parent;
+        uint32 left;
+        uint32 right;
+        uint8 bit;
+        Ratio bound;
+    }
+```
+
+**Properties**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| parent | `uint32` |  |
+| left | `uint32` |  |
+| right | `uint32` |  |
+| bit | `uint8` |  |
+| bound | `Ratio` |  |
 
 # IncomingMatching
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/IncomingMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/IncomingMatching.sol)
 
 Fund a crossing arrival, match it in memory, then index only its remainder.
 
@@ -9705,7 +10465,7 @@ function stage(AsyncFiller.State storage self, AsyncFiller.Book storage book, As
 | book | `AsyncFiller.Book` |  |
 | order | `AsyncFiller.NewOrder` |  |
 
-<a id="_cancross-asyncfiller-book-asyncfiller-neworder" />
+<a id="_cancross-asyncfiller-state-asyncfiller-book-asyncfiller-neworder" />
 
 ### \_canCross
 
@@ -9715,13 +10475,17 @@ function stage(AsyncFiller.State storage self, AsyncFiller.Book storage book, As
 </i>
 
 ```solidity
-function _canCross(AsyncFiller.Book storage book, AsyncFiller.NewOrder memory order) private view returns (bool);
+function _canCross(AsyncFiller.State storage self, AsyncFiller.Book storage book, AsyncFiller.NewOrder memory order)
+        private
+        view
+        returns (bool);
 ```
 
 **Parameters**
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
 | book | `AsyncFiller.Book` |  |
 | order | `AsyncFiller.NewOrder` |  |
 
@@ -10004,7 +10768,7 @@ function _reduce(
 
 # MultiAsset
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/MultiAsset.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/MultiAsset.sol)
 
 **Title:** MultiAsset
 
@@ -10367,7 +11131,7 @@ struct PoolConfig {
 
 # OrderSignatures
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/OrderSignatures.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/OrderSignatures.sol)
 
 **Title:** OrderSignatures
 
@@ -10622,7 +11386,7 @@ function hashCancel(
 
 # PriorityFeeUpdates
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/PriorityFeeUpdates.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/PriorityFeeUpdates.sol)
 
 Funded priority amendments, linked separately to keep the hook within EIP-170.
 
@@ -10677,7 +11441,7 @@ event AsyncOrderPriorityFeeUpdated(
 
 # RadixPriceTree
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/RadixPriceTree.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/RadixPriceTree.sol)
 
 Patricia radix index for uint128 price levels. Inserts and removals
 traverse at most 128 branch bits; each distinct price creates one
@@ -10685,6 +11449,20 @@ leaf and at most one branch node. Node ids released by `remove` are
 recycled by later inserts, so the id counter only grows with the peak
 number of simultaneously stored prices and can never be exhausted in
 practice (2^31 simultaneous levels).
+
+## Constants
+
+### LEFT_SHIFT
+
+```solidity
+uint256 private constant LEFT_SHIFT = 32;
+```
+
+### RIGHT_SHIFT
+
+```solidity
+uint256 private constant RIGHT_SHIFT = 64;
+```
 
 ## Functions
 
@@ -10746,6 +11524,27 @@ function best(Tree storage self, bool highest) internal view returns (bool found
 | found | `bool` |  |
 | price | `uint128` |  |
 
+<a id="_replacechild-tree-uint32-uint32-uint32" />
+
+### \_replaceChild
+
+<i>
+  Point `parentId` (the root when zero) at `newChild` where it pointed at `oldChild`.
+</i>
+
+```solidity
+function _replaceChild(Tree storage self, uint32 parentId, uint32 oldChild, uint32 newChild) private;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `Tree` |  |
+| parentId | `uint32` |  |
+| oldChild | `uint32` |  |
+| newChild | `uint32` |  |
+
 <a id="_newnode-tree" />
 
 ### \_newNode
@@ -10772,12 +11571,12 @@ function _newNode(Tree storage self) private returns (uint32 id);
 | ---- | ---- | ----------- |
 | id | `uint32` |  |
 
-<a id="_freenode-tree-uint32" />
+<a id="_load-tree-uint32" />
 
-### \_freeNode
+### \_load
 
 ```solidity
-function _freeNode(Tree storage self, uint32 id) private;
+function _load(Tree storage self, uint32 id) internal view returns (uint256 node);
 ```
 
 **Parameters**
@@ -10787,46 +11586,237 @@ function _freeNode(Tree storage self, uint32 id) private;
 | self | `Tree` |  |
 | id | `uint32` |  |
 
-<a id="_bitset-uint128-uint8" />
+**Returns**
 
-### \_bitSet
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| node | `uint256` |  |
+
+<a id="_store-tree-uint32-uint256" />
+
+### \_store
 
 ```solidity
-function _bitSet(uint128 value, uint8 bit) private pure returns (bool);
+function _store(Tree storage self, uint32 id, uint256 node) private;
 ```
 
 **Parameters**
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| value | `uint128` |  |
+| self | `Tree` |  |
+| id | `uint32` |  |
+| node | `uint256` |  |
+
+<a id="_leafword-uint32-uint128" />
+
+### \_leafWord
+
+```solidity
+function _leafWord(uint32 parent, uint128 price) private pure returns (uint256 node);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| parent | `uint32` |  |
+| price | `uint128` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| node | `uint256` |  |
+
+<a id="_branchword-uint32-uint32-uint32-uint8" />
+
+### \_branchWord
+
+```solidity
+function _branchWord(uint32 parent, uint32 left, uint32 right, uint8 bit) private pure returns (uint256 node);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| parent | `uint32` |  |
+| left | `uint32` |  |
+| right | `uint32` |  |
 | bit | `uint8` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| node | `uint256` |  |
+
+<a id="_withparent-uint256-uint32" />
+
+### \_withParent
+
+```solidity
+function _withParent(uint256 node, uint32 parent) private pure returns (uint256 result);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| node | `uint256` |  |
+| parent | `uint32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| result | `uint256` |  |
+
+<a id="_child-uint256-uint128" />
+
+### \_child
+
+<i>
+  The child of a branch on `price`'s side.
+</i>
+
+```solidity
+function _child(uint256 node, uint128 price) private pure returns (uint32);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| node | `uint256` |  |
+| price | `uint128` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint32` |  |
+
+<a id="_parent-uint256" />
+
+### \_parent
+
+```solidity
+function _parent(uint256 node) internal pure returns (uint32);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| node | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint32` |  |
+
+<a id="_left-uint256" />
+
+### \_left
+
+```solidity
+function _left(uint256 node) internal pure returns (uint32);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| node | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint32` |  |
+
+<a id="_right-uint256" />
+
+### \_right
+
+```solidity
+function _right(uint256 node) internal pure returns (uint32);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| node | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint32` |  |
+
+<a id="_price-uint256" />
+
+### \_price
+
+```solidity
+function _price(uint256 node) internal pure returns (uint128);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| node | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint128` |  |
+
+<a id="_bit-uint256" />
+
+### \_bit
+
+```solidity
+function _bit(uint256 node) private pure returns (uint8);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| node | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint8` |  |
+
+<a id="_isleaf-uint256" />
+
+### \_isLeaf
+
+```solidity
+function _isLeaf(uint256 node) internal pure returns (bool);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| node | `uint256` |  |
 
 **Returns**
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
 | \<none> | `bool` |  |
-
-<a id="_mostsignificantbit-uint128" />
-
-### \_mostSignificantBit
-
-```solidity
-function _mostSignificantBit(uint128 value) private pure returns (uint8 bit);
-```
-
-**Parameters**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| value | `uint128` |  |
-
-**Returns**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| bit | `uint8` |  |
 
 ## Errors
 
@@ -10874,8 +11864,11 @@ struct Node {
 struct Tree {
         uint32 root;
         uint32 nextNodeId;
-        /// @dev Ids released by `remove`; `_newNode` pops from here before growing `nextNodeId`.
-        uint32[] freeIds;
+        /// @dev Head of the list of ids released by `remove`, linked through `Node.parent`; `_newNode` takes from
+        ///      here before growing `nextNodeId`.
+        uint32 freeHead;
+        /// @dev Entry count, for a caller to keep in this slot.
+        uint32 size;
         mapping(uint32 id => Node) nodes;
         mapping(uint128 price => uint32 id) leaves;
     }
@@ -10887,13 +11880,14 @@ struct Tree {
 | ---- | ---- | ----------- |
 | root | `uint32` |  |
 | nextNodeId | `uint32` |  |
-| freeIds | `uint32[]` |  |
+| freeHead | `uint32` |  |
+| size | `uint32` |  |
 | nodes | `mapping(uint32 id => Node)` |  |
 | leaves | `mapping(uint128 price => uint32 id)` |  |
 
 # TickBitmap
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/TickBitmap.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/TickBitmap.sol)
 
 Three-level occupancy bitmap for the bounded tick-key domain.
 
@@ -11027,7 +12021,7 @@ struct Tree {
 
 # TickPrice
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/TickPrice.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/TickPrice.sol)
 
 Book levels on Uniswap v4 ticks: an order sits at the floor tick (spacing 1, 0.01% steps)
 of its exact currency1/currency0 limit. Levels are a fixed relative width at any price and
@@ -11136,7 +12130,7 @@ function floorTick(uint256 num, uint256 den) internal pure returns (int24);
 
 # TokenTransfers
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/TokenTransfers.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/TokenTransfers.sol)
 
 Require full ERC-20 delivery without charging extra to the sender; token-reported success is insufficient.
 
@@ -11305,7 +12299,7 @@ struct Balances {
 
 # AsyncSwapFlashFiller
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/periphery/AsyncSwapFlashFiller.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/periphery/AsyncSwapFlashFiller.sol)
 
 **Inherits:** [IAsyncSwapFlashFiller](/reference/src/interfaces/IAsyncSwapFlashFiller)
 
@@ -11518,7 +12512,7 @@ error NotOwner();
 
 # AsyncOrderLibrary
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/types/AsyncOrder.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/types/AsyncOrder.sol)
 
 **Title:** AsyncOrderLibrary
 
@@ -11543,7 +12537,7 @@ Stable identifier for an order, derived from its addressing fields.
 </i>
 
 ```solidity
-function orderId(AsyncOrder calldata order) internal view returns (bytes32);
+function orderId(AsyncOrder calldata order) internal view returns (bytes32 id);
 ```
 
 **Parameters**
@@ -11556,11 +12550,38 @@ function orderId(AsyncOrder calldata order) internal view returns (bytes32);
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| \<none> | `bytes32` |  |
+| id | `bytes32` |  |
+
+<a id="hashid-bytes32-address-bool-bytes32" />
+
+### hashId
+
+<i>
+  keccak256(abi.encode(block.chainid, poolId, owner, zeroForOne, salt)) without allocating memory.
+</i>
+
+```solidity
+function hashId(bytes32 poolId, address owner, bool zeroForOne, bytes32 salt) internal view returns (bytes32 id);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| poolId | `bytes32` |  |
+| owner | `address` |  |
+| zeroForOne | `bool` |  |
+| salt | `bytes32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| id | `bytes32` |  |
 
 # AsyncOrder
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/types/AsyncOrder.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/types/AsyncOrder.sol)
 
 Represents an async order for a swap in the Uniswap V4 pool.
 

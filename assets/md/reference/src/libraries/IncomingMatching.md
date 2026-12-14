@@ -1,6 +1,6 @@
 # IncomingMatching
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/IncomingMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/IncomingMatching.sol)
 
 Fund a crossing arrival, match it in memory, then index only its remainder.
 
@@ -89,7 +89,7 @@ function stage(AsyncFiller.State storage self, AsyncFiller.Book storage book, As
 | book | `AsyncFiller.Book` |  |
 | order | `AsyncFiller.NewOrder` |  |
 
-<a id="_cancross-asyncfiller-book-asyncfiller-neworder" />
+<a id="_cancross-asyncfiller-state-asyncfiller-book-asyncfiller-neworder" />
 
 ### \_canCross
 
@@ -99,13 +99,17 @@ function stage(AsyncFiller.State storage self, AsyncFiller.Book storage book, As
 </i>
 
 ```solidity
-function _canCross(AsyncFiller.Book storage book, AsyncFiller.NewOrder memory order) private view returns (bool);
+function _canCross(AsyncFiller.State storage self, AsyncFiller.Book storage book, AsyncFiller.NewOrder memory order)
+        private
+        view
+        returns (bool);
 ```
 
 **Parameters**
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
 | book | `AsyncFiller.Book` |  |
 | order | `AsyncFiller.NewOrder` |  |
 

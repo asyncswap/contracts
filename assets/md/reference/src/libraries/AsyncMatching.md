@@ -1,6 +1,6 @@
 # AsyncMatching
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/AsyncMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/AsyncMatching.sol)
 
 Linked matching module operating on the hook's order and radix-book storage.
 
@@ -663,7 +663,7 @@ cross  \<=>  buyIn/buyOut >= sellOut/sellIn  \<=>  buyIn*sellIn >= sellOut*buyOu
 \<=>  floor(buyIn\*sellIn / sellOut) >= buyOut   (sellOut, buyOut are nonzero).
 
 An exact tie counts as a cross. With equal keys the quotient is on the order of
-`buyOut`, so the `mulDiv` cannot overflow for escrowable amounts.
+`buyOut`; 128-bit amounts keep the product within 256 bits.
 
 ```solidity
 function _crosses(

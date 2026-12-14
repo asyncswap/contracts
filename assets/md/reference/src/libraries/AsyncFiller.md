@@ -1,6 +1,6 @@
 # AsyncFiller
 
-[Git Source](https://github.com/asyncswap/contracts/blob/a8ac924803e6f27d13782cb9beb97acd02bac68b/src/libraries/AsyncFiller.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5d50df56896240ab798e1b60e2a0315b000a3b18/src/libraries/AsyncFiller.sol)
 
 **Title:** AsyncFiller
 
@@ -114,6 +114,33 @@ function tradeFee(uint256 amount) internal pure returns (uint256);
 | Name | Type | Description |
 | ---- | ---- | ----------- |
 | amount | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint256` |  |
+
+<a id="muldivup-uint256-uint256-uint256" />
+
+### mulDivUp
+
+<i>
+  a \* b / c, rounded up. Amounts are 128-bit (`OrderInfo`), so the product fits in 256 bits; checked
+  arithmetic reverts on any misuse.
+</i>
+
+```solidity
+function mulDivUp(uint256 a, uint256 b, uint256 c) internal pure returns (uint256);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| a | `uint256` |  |
+| b | `uint256` |  |
+| c | `uint256` |  |
 
 **Returns**
 
@@ -298,18 +325,22 @@ function level(Book storage book, bool isBuy, uint128 price)
 | tail | `bytes32` |  |
 | orderCount | `uint32` |  |
 
-<a id="bestatprice-book-bool-uint128" />
+<a id="bestatprice-state-book-bool-uint128" />
 
 ### bestAtPrice
 
 ```solidity
-function bestAtPrice(Book storage book, bool isBuy, uint128 price) internal view returns (bytes32 id);
+function bestAtPrice(State storage self, Book storage book, bool isBuy, uint128 price)
+        internal
+        view
+        returns (bytes32 id);
 ```
 
 **Parameters**
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
+| self | `State` |  |
 | book | `Book` |  |
 | isBuy | `bool` |  |
 | price | `uint128` |  |
@@ -571,6 +602,25 @@ function cancel(
 | hook | `address` |  |
 | executor | `address` |  |
 
+<a id="_store-orderinfo-orderinfo" />
+
+### \_store
+
+<i>
+  Write a whole record, one store per slot.
+</i>
+
+```solidity
+function _store(OrderInfo storage order, OrderInfo memory info) internal;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| order | `OrderInfo` |  |
+| info | `OrderInfo` |  |
+
 <a id="_append-state-book-bytes32" />
 
 ### \_append
@@ -603,27 +653,6 @@ function _remove(State storage self, Book storage book, bytes32 id) internal;
 | book | `Book` |  |
 | id | `bytes32` |  |
 
-<a id="_prioritykey-uint64-uint64" />
-
-### \_priorityKey
-
-```solidity
-function _priorityKey(uint64 priorityFee, uint64 sequence) private pure returns (uint128);
-```
-
-**Parameters**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| priorityFee | `uint64` |  |
-| sequence | `uint64` |  |
-
-**Returns**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| \<none> | `uint128` |  |
-
 <a id="refreshexactprice-state-book-bytes32" />
 
 ### refreshExactPrice
@@ -644,58 +673,12 @@ function refreshExactPrice(State storage self, Book storage book, bytes32 id) in
 | book | `Book` |  |
 | id | `bytes32` |  |
 
-<a id="exactprice-orderinfo" />
-
-### exactPrice
-
-```solidity
-function exactPrice(OrderInfo storage order) internal view returns (EligiblePrice.Ratio memory);
-```
-
-**Parameters**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| order | `OrderInfo` |  |
-
-**Returns**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| \<none> | `EligiblePrice.Ratio` |  |
-
-<a id="eligibleatprice-book-bool-uint128-eligibleprice-ratio" />
-
-### eligibleAtPrice
-
-```solidity
-function eligibleAtPrice(Book storage book, bool isBuy, uint128 price, EligiblePrice.Ratio memory limit)
-        internal
-        view
-        returns (bytes32);
-```
-
-**Parameters**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| book | `Book` |  |
-| isBuy | `bool` |  |
-| price | `uint128` |  |
-| limit | `EligiblePrice.Ratio` |  |
-
-**Returns**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| \<none> | `bytes32` |  |
-
-<a id="mostpermissiveatprice-book-bool-uint128" />
+<a id="mostpermissiveatprice-state-book-bool-uint128" />
 
 ### mostPermissiveAtPrice
 
 ```solidity
-function mostPermissiveAtPrice(Book storage book, bool isBuy, uint128 price)
+function mostPermissiveAtPrice(State storage self, Book storage book, bool isBuy, uint128 price)
         internal
         view
         returns (EligiblePrice.Ratio memory);
@@ -705,6 +688,7 @@ function mostPermissiveAtPrice(Book storage book, bool isBuy, uint128 price)
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
+| self | `State` |  |
 | book | `Book` |  |
 | isBuy | `bool` |  |
 | price | `uint128` |  |
@@ -728,7 +712,7 @@ function mostPermissiveAtPrice(Book storage book, bool isBuy, uint128 price)
 function _priceKey(bool isBuy, bool zeroForOne, uint256 amountIn, uint256 amountOut)
         internal
         pure
-        returns (uint128);
+        returns (uint24);
 ```
 
 **Parameters**
@@ -744,7 +728,7 @@ function _priceKey(bool isBuy, bool zeroForOne, uint256 amountIn, uint256 amount
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| \<none> | `uint128` |  |
+| \<none> | `uint24` |  |
 
 ## Events
 
@@ -938,22 +922,34 @@ error PriorityFeeNeedsNumeraire();
 Open-order record. Filler fills are full-order; direct matches can reduce it
 partially while keeping the remaining input in escrow.
 
+<i>
+  Three storage slots; reorder only with the packing in mind: `EligiblePrice`, `_store` and
+  `IncomingMatching`'s staging depend on it. The queue rank is the bid, then the sequence (see
+  `EligiblePrice`), so an order must leave the queue (`_remove`) before either changes.
+</i>
+
 ```solidity
 struct OrderInfo {
+        // slot 0
         address owner;
-        uint256 amountIn;
-        uint256 amountOutMin;
-        uint128 price;
-        bool isBuy;
-        bool zeroForOne;
-        uint64 sequence;
+        /// @dev Immutable settlement age; repricing only resets queue sequence. 2^48 orders per pool is out of reach.
+        uint48 createdSequence;
         /// @dev Maker reprices so far; signed reprices commit to it (`OrderSignatures.hashUpdatePrice`).
         uint32 reprices;
+        bool isBuy;
+        bool zeroForOne;
+        // slot 1
+        uint128 amountIn;
+        uint128 amountOutMin;
+        // slot 2
+        uint64 sequence;
         /// @dev The bid, escrowed as hook claims since the order was created.
         uint64 priorityFee;
-        uint128 priorityKey;
-        /// @dev Immutable settlement age; repricing only resets queue sequence.
-        uint64 createdSequence;
+        /// @dev `_priceKey`: at most 2 * MAX_TICK + 1.
+        uint24 price;
+        /// @dev Position in the price level's queue, written by `EligiblePrice` only.
+        uint32 leaf;
+        uint32 parent;
     }
 ```
 
@@ -962,29 +958,34 @@ struct OrderInfo {
 | Name | Type | Description |
 | ---- | ---- | ----------- |
 | owner | `address` |  |
-| amountIn | `uint256` |  |
-| amountOutMin | `uint256` |  |
-| price | `uint128` |  |
+| createdSequence | `uint48` |  |
+| reprices | `uint32` |  |
 | isBuy | `bool` |  |
 | zeroForOne | `bool` |  |
+| amountIn | `uint128` |  |
+| amountOutMin | `uint128` |  |
 | sequence | `uint64` |  |
-| reprices | `uint32` |  |
 | priorityFee | `uint64` |  |
-| priorityKey | `uint128` |  |
-| createdSequence | `uint64` |  |
+| price | `uint24` |  |
+| leaf | `uint32` |  |
+| parent | `uint32` |  |
 
 ### PriceLevel
 
 <i>
-  Orders at one price, highest bid first, then earliest.
+  Orders at one price, highest bid first, then earliest. `EligiblePrice` owns every field.
 </i>
 
 ```solidity
 struct PriceLevel {
-        uint32 orderCount;
-        RadixPriceTree.Tree priorityOrders;
-        mapping(uint128 priorityKey => bytes32 orderId) priorityOrderIds;
-        mapping(uint32 nodeId => EligiblePrice.Ratio) exactBounds;
+        uint32 root;
+        uint32 size;
+        uint32 nextLeaf;
+        uint32 freeLeaf;
+        uint32 nextBranch;
+        uint32 freeBranch;
+        mapping(uint32 leaf => bytes32 orderId) orderIds;
+        mapping(uint32 branch => EligiblePrice.Branch) branches;
     }
 ```
 
@@ -992,10 +993,14 @@ struct PriceLevel {
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| orderCount | `uint32` |  |
-| priorityOrders | `RadixPriceTree.Tree` |  |
-| priorityOrderIds | `mapping(uint128 priorityKey => bytes32 orderId)` |  |
-| exactBounds | `mapping(uint32 nodeId => EligiblePrice.Ratio)` |  |
+| root | `uint32` |  |
+| size | `uint32` |  |
+| nextLeaf | `uint32` |  |
+| freeLeaf | `uint32` |  |
+| nextBranch | `uint32` |  |
+| freeBranch | `uint32` |  |
+| orderIds | `mapping(uint32 leaf => bytes32 orderId)` |  |
+| branches | `mapping(uint32 branch => EligiblePrice.Branch)` |  |
 
 ### MatchAmounts
 

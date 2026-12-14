@@ -53,7 +53,7 @@ chain to the agreement, or send rescued funds there, until `getThreshold()` on t
 | Base | `0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7` | Yes, 2 of 3 (checked 2026-12-14) |
 | Robinhood Chain | same | Yes, 2 of 3 (checked 2026-12-14) |
 | Unichain | same, once deployed | **No** (checked 2026-12-13) |
-| Arc | same, once deployed | **Not checked** |
+| Arc | same | Yes, 2 of 3 (checked 2026-12-14) |
 
 Use `All` instead on the deployer address if future hooks should be covered without editing the agreement. When a
 new hook is deployed, add it with the V3 `addChains` script, or `addOrSetChains` to replace an entry, and read back
@@ -69,9 +69,9 @@ The V3 contracts are deployed with CREATE3 at the same address on every chain wh
 | `AgreementFactory` | `0xcf317fE605397bC3fae6DAD06331aE5154F277fF` |
 | `ChainValidator` (proxy) | `0xd01C76ccE414d9B0a294abAFD94feD2e0B88675D` |
 
-The registry has code on Base and **none on Unichain** (checked 2026-12-12) **or Robinhood Chain** (checked
-2026-12-13). Check Arc before relying on it. One agreement can list every chain, so we register it once on a chain where the registry exists
-(Base). Its scope still covers the other chains.
+The registry has code on Base and **none on Unichain** (checked 2026-12-12), **Robinhood Chain** (checked
+2026-12-13) **or Arc** (checked 2026-12-14). One agreement can list every chain, so we register it once on a chain
+where the registry exists (Base). Its scope still covers the other chains.
 
 Steps:
 

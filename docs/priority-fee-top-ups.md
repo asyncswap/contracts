@@ -1,7 +1,7 @@
 # Priority fee top-ups
 
-Implemented in source; requires a new hook and Router deployment. The existing immutable deployments
-and the frozen audit scope do not include this endpoint.
+Implemented in source and covered by the [audit scope](../audit/AUDIT_SCOPE.md). Requires a new hook and Router
+deployment: immutable deployments made before it do not include this endpoint.
 
 ## API
 

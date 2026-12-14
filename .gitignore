@@ -58,13 +58,14 @@ audit/formal-mind.audit.json
 /docs/vocs.config.ts
 /docs/vocs.sidebar.ts
 
-# Audit: only the index, the last two scopes and the 2026-12-05 pre-audit are tracked; earlier reports are at 2739d6c/audit/
+# Audit: the index, the one scope, the pre-audit, and the Lee and Nethermind reports; other reports are at 2739d6c/audit/
 /audit/*
 !/audit/README.md
-!/audit/AUDIT_SCOPE_11_05_26.md
-!/audit/AUDIT_SCOPE_12_05_26.md
+!/audit/AUDIT_SCOPE.md
 !/audit/PRE_AUDIT_12_05_26.md
 !/audit/PRE_AUDIT_TRACHEV_12_05_26.pdf
+!/audit/lee-audit.md
+!/audit/auditagent_report_*.md
 
 # Isolated Solar compiler validation artifacts
 out-solar/

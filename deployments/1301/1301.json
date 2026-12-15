@@ -2,18 +2,18 @@
   "chainId": 1301,
   "contracts": {
     "TickPrice": {
-      "address": "0x98Ed83727D618a3a6975e6a9E9E34a29EE74D30d",
-      "startBlock": 67669154,
+      "address": "0x76fB33C24cDbdEfa6616c0419B0e5440e1812118",
+      "startBlock": 70454206,
       "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
     },
     "DynamicFeeOrdering": {
-      "address": "0xE5BEe42D0ed34b2cE12B6046219CA49C5a3Fa8F8",
-      "startBlock": 67669165,
+      "address": "0xF04225809Cb65C532AbF3B7f2aEC546e18Ea18d5",
+      "startBlock": 70454225,
       "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
     },
     "AsyncMatching": {
-      "address": "0xef15D16Cdb780c4d5B34d55a6a64F2b430c9BfAC",
-      "startBlock": 67669202,
+      "address": "0xA4dFEB806C83f8F791C2aB60eCeB7806b0C78C02",
+      "startBlock": 70454332,
       "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
     },
     "PoolManager": {
@@ -22,19 +22,19 @@
       "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
     },
     "AsyncSwap": {
-      "address": "0x91678C5047d8dc94C0fe56c45e663B8e6aa66888",
-      "startBlock": 67722716,
-      "txHash": "0x44571d961261f5ce48a1cc4f3bd76625865bc7b87069558cea9941e0342a3028"
+      "address": "0x91eDACFbb7E22C0cCeF2135D0B4e728Fc6766888",
+      "startBlock": 70454398,
+      "txHash": "0x080796cbc6df481c3e0db09474c57bd35be7d0f3cbe21f3713d6adf471ccfa3b"
     },
     "Router": {
-      "address": "0xd7ff662c64A670b570e8Baa6b169054fae119909",
-      "startBlock": 67722716,
-      "txHash": "0x8942703a1a9d0333723c792129a64381cd85e02289fca4c922a59921be62b663"
+      "address": "0x35a1315939ECAa78331a42142e654dDD70017773",
+      "startBlock": 70454398,
+      "txHash": "0x0d13757536e722f143e93225fe3868233fcd42eafc04979584a8f074ee815b93"
     },
     "FeeVault": {
-      "address": "0xC421fC533c4159C4f2e6a06906E318FFCe6c9C55",
-      "startBlock": 67722716,
-      "txHash": "0x44571d961261f5ce48a1cc4f3bd76625865bc7b87069558cea9941e0342a3028"
+      "address": "0x651d73BA6d1B7145673A0F039Da03561aEf2D49f",
+      "startBlock": 70454398,
+      "txHash": "0x080796cbc6df481c3e0db09474c57bd35be7d0f3cbe21f3713d6adf471ccfa3b"
     },
     "WithdrawalRouter": {
       "address": "0x023b3dc1d065887e492efd2e4474d91dd4be0341",
@@ -42,33 +42,33 @@
       "txHash": "0x2c249e8361b6abcc9b7bea71bf4447601d8868dd79854cbdd45c6f914c084148"
     },
     "TickBitmap": {
-      "address": "0x977Aee08690CB39A5dab41937eCdbD70e1Bf4a21",
-      "startBlock": 67049839,
-      "txHash": "0x35fb3199c141e01e45d015ea41da3a22c3f6fac10379e0a5795d49aafd4d07b6"
+      "address": "0x6DaDd2BAAbd9672ca439D3bCFf5De8Df50c47a9F",
+      "startBlock": 70454239,
+      "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
     },
     "EligiblePrice": {
-      "address": "0x5C51B17E1b1D842C168aeDcF001014Fe55b60f8e",
-      "startBlock": 67049851,
-      "txHash": "0x5819bb9fc607974249e310f0412f9ace21b61c3d2283f53cd872cb7b8252f264"
+      "address": "0x53F9157ab8417f95938eE2c3e30Df9A426C53E32",
+      "startBlock": 70454257,
+      "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
     },
     "PriorityFeeUpdates": {
-      "address": "0x95A03d8E4dFb9B7193e856612180948102618260",
-      "startBlock": 67669178,
+      "address": "0xf44453E6B3116c3A80EabEFdE8925E892616700d",
+      "startBlock": 70454278,
       "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
     },
     "MultiAsset": {
-      "address": "0x173FFa2E5B59ED96933Ad5dD480dC65F81E5b3DB",
-      "startBlock": 67669190,
+      "address": "0xD9338116af154bE8F8188B5601293518fF70E6F0",
+      "startBlock": 70454295,
       "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
     },
     "IncomingMatching": {
-      "address": "0x543EfE2Bc6B4eCFfa42C71860F7a98e0B689954e",
-      "startBlock": 67669217,
+      "address": "0xc6c458AC18781387966FF746fD4182F77AC62022",
+      "startBlock": 70454349,
       "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
     },
     "DutchAuction": {
-      "address": "0xc52786503E19BF4411EF8C679DfB60EEc3F6f045",
-      "startBlock": 67722685,
+      "address": "0x7952C80CcaA76Faf1111C55e5782213e3EC3a27E",
+      "startBlock": 70454314,
       "txHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
     },
     "TokenClaims": {
@@ -77,7 +77,7 @@
       "txHash": "0x6e97447fde8d4dd5050a4b931f4b3f451888dff91b61a5907dd210b42a84d1c1"
     }
   },
-  "updatedAt": 1797285285,
+  "updatedAt": 1797306826,
   "release": "v1.3.0",
   "sourceCommit": "c9372ff9577ba3950fa321090a7bfb559fc964a4",
   "features": {

@@ -546,14 +546,12 @@ contract AsyncSwap is BaseHook, EIP712 {
     /// @notice Maker starts a Dutch auction. The order stays at its minimum output (the floor); flash fillers pay a
     ///         premium that starts at `startAmountOutMin - floor` and falls to zero over `duration` blocks.
     function startAuction(AsyncOrder calldata order, uint256 startAmountOutMin, uint32 duration) external {
-        DutchAuction.start(
-            asyncOrders[order.key.toId()], auctions, order, order.orderId(), startAmountOutMin, duration, msg.sender
-        );
+        DutchAuction.start(asyncOrders, priceBooks, auctions, order, startAmountOutMin, duration, msg.sender);
     }
 
     /// @notice The auction premium a flash filler pays on top of the order's minimum output now; zero for none.
     function auctionPremium(AsyncOrder calldata order) external view returns (uint256) {
-        return DutchAuction.premium(asyncOrders[order.key.toId()], auctions, order.orderId());
+        return DutchAuction.premium(asyncOrders, priceBooks, auctions, order);
     }
 
     event AsyncOrderPriorityFeeUpdated(

@@ -105,4 +105,37 @@ contract LevelSweepGas is SetupHook {
         console.log("griefed level: worst place", worst);
         console.log("griefed level: sweep 10", _swap(address(0x8000), false, 9.5 ether, 9 ether));
     }
+
+    /// A keeper clears a backlog: a buyer newer than every seller reprices across them.
+    function test_gas_backlog_016() public {
+        _backlog(16);
+    }
+
+    function test_gas_backlog_100() public {
+        _backlog(100);
+    }
+
+    function _backlog(uint256 n) internal {
+        for (uint256 i; i < n; ++i) {
+            _swap(address(uint160(0x9000 + i)), true, 1 ether, 0.9 ether);
+        }
+        address buyer = address(0x8000);
+        uint256 quote = n * 0.9 ether;
+        _swap(buyer, false, quote, 2 * n * 1 ether);
+        bytes32 salt = keccak256(
+            abi.encode(block.timestamp, block.number, address(manager), buyer, quote, 2 * n * 1 ether, uint256(0))
+        );
+        vm.prank(buyer);
+        hook.updatePrice(AsyncOrder(key, buyer, false, quote, 2 * n * 1 ether, 0, 2 ** 96, salt), n * 0.98 ether);
+        uint256 gas;
+        uint256 calls;
+        (bool found,,,) = hook.bestOrder(poolId, false);
+        while (found) {
+            router.matchBook(key, 8);
+            gas += vm.lastCallGas().gasTotalUsed;
+            ++calls;
+            (found,,,) = hook.bestOrder(poolId, false);
+        }
+        console.log("backlog: resting, keeper calls, total gas", n, calls, gas);
+    }
 }

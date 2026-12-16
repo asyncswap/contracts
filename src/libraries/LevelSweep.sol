@@ -31,7 +31,8 @@ library LevelSweep {
     /// @notice Sweep the best level opposite `taker` if every order in it crosses.
     /// @dev A strictly better key crosses every order in the level (keys are monotone in the exact limit), so no limit
     ///      inside it is read. Orders on the taker's own tick may not all cross: they are left to pairwise matching.
-    ///      The caller makes sure every order in the level is older than the taker, then settles and reduces the taker.
+    ///      The older order of a pair sets its price, so the sweep takes only orders created before the taker: each of
+    ///      them is the maker and fills at its own limit. The caller settles and reduces the taker.
     function take(
         AsyncFiller.State storage self,
         AsyncFiller.Book storage book,
@@ -44,7 +45,7 @@ library LevelSweep {
         (bool found, uint128 price) = side.best(isBuy);
         if (!found || (isBuy ? price <= taker.price : price >= taker.price)) return swept;
         AsyncFiller.PriceLevel storage level = isBuy ? book.bidLevels[price] : book.askLevels[price];
-        swept = EligiblePrice.sweep(level, self.orders, taker.amountIn);
+        swept = EligiblePrice.sweep(level, self.orders, taker.amountIn, taker.createdSequence);
         if (swept.orderCount == 0) return swept;
         if (swept.nextOrderId == bytes32(0)) side.remove(price);
         book.openOrderCount -= swept.orderCount;

@@ -248,6 +248,48 @@ contract LevelSweepReferenceTest is MatchingReferenceTest {
         emit log_named_uint("pair matches", matches);
     }
 
+    /// Orders of all ages pile up on two ticks, get repriced across each other, and keepers clear the backlog.
+    function testFuzz_referenceBacklogSweeps(uint256 seed) public {
+        _backlogCampaign(seed);
+    }
+
+    function test_referenceBacklogSweepsHappen() public {
+        for (uint256 i; i < 4; ++i) {
+            _backlogCampaign(i);
+        }
+        emit log_named_uint("sweeps", sweeps);
+        emit log_named_uint("by an order that is not the newest", olderSweeps);
+        emit log_named_uint("ended early by a stale bound", shortSweeps);
+        emit log_named_uint("orders swept", sweptOrders);
+        emit log_named_uint("pair matches", matches);
+        assertGt(olderSweeps, 2);
+    }
+
+    function _backlogCampaign(uint256 seed) private {
+        for (uint256 step; step < 45; ++step) {
+            seed = uint256(keccak256(abi.encode(seed, step)));
+            uint256 index = refs.length == 0 ? 0 : (seed >> 8) % refs.length;
+            if (step % 9 < 6) {
+                bool sell = seed % 8 != 0;
+                uint256 amount = sell ? 0.1 ether + (seed >> 72) % 0.3 ether : 1 ether + (seed >> 72) % 2 ether;
+                uint256 price = (sell ? 2_000e6 : 1_900e6) + (seed >> 64) % 3 * 20_000;
+                uint256 quote = amount * price / 1 ether;
+                _submit(sell, sell ? amount : quote, sell ? quote : amount, (seed >> 80) % 2 * 100_000);
+            } else if (step % 9 == 6) {
+                if (seed % 2 == 0) _cancel(index);
+            } else if (step % 9 == 7) {
+                for (uint256 i; i < refs.length; ++i) {
+                    // Every open buy now crosses the asks.
+                    if (!refs[i].order.zeroForOne && refs[i].input != 0) {
+                        _reprice(i, refs[i].input * 1 ether / 2_100e6);
+                    }
+                }
+            } else {
+                _clear(uint8(1 + seed % 8));
+            }
+        }
+    }
+
     function _partialCampaign(uint256 seed) private {
         for (uint256 step; step < 60; ++step) {
             seed = uint256(keccak256(abi.encode(seed, step)));

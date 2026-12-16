@@ -125,9 +125,7 @@ library AsyncMatching {
         if (self.orders[incomingId].amountIn == 0) revert AsyncFiller.OrderNotFound();
         // Admission has already inserted and funded the order. Use the same book-wide
         // priority rule for arrivals and backlog, sharing one bounded match budget.
-        // Only the newest order may sweep: everything resting is older, so each swept maker sets its own price.
-        bool newest = book.nextSequence == self.orders[incomingId].createdSequence;
-        return _matchBook(self, book, key, MAX_MATCHES_PER_CALL, newest ? incomingId : bytes32(0));
+        return _matchBook(self, book, key, MAX_MATCHES_PER_CALL);
     }
 
     function matchBook(
@@ -137,30 +135,39 @@ library AsyncMatching {
         uint8 maxMatches
     ) public returns (uint8 matched) {
         if (maxMatches == 0 || maxMatches > MAX_MATCHES_PER_CALL) revert InvalidMatchBound();
-        return _matchBook(self, book, key, maxMatches, bytes32(0));
+        return _matchBook(self, book, key, maxMatches);
     }
 
-    /// @dev `sweeper` is an order that may sweep while it is the best on its side (zero: none). One sweep counts as one
-    ///      match, since its cost does not grow with the number of orders it fills.
+    /// @dev One sweep counts as one match, since its cost does not grow with the number of orders it fills.
     function _matchBook(
         AsyncFiller.State storage self,
         AsyncFiller.Book storage book,
         PoolKey calldata key,
-        uint8 maxMatches,
-        bytes32 sweeper
+        uint8 maxMatches
     ) private returns (uint8 matched) {
         ClaimTransfers.Batch memory batch;
         while (matched < maxMatches) {
             (bytes32 bidId, bytes32 askId) = _bookPair(self, book);
             if (bidId == bytes32(0)) break;
-            bool swept = sweeper != bytes32(0) && (bidId == sweeper || askId == sweeper)
-                && _sweepLevel(self, book, key, sweeper, batch);
-            if (!swept && !_matchPair(self, book, key, bidId, askId, batch)) break;
+            if (!_matchBest(self, book, key, bidId, askId, batch)) break;
             unchecked {
                 ++matched;
             }
         }
         ClaimTransfers.flush(batch, self.poolManager);
+    }
+
+    /// @dev Match the best stored bid and ask. The newer one is the taker, and sweeps if it can.
+    function _matchBest(
+        AsyncFiller.State storage self,
+        AsyncFiller.Book storage book,
+        PoolKey calldata key,
+        bytes32 bidId,
+        bytes32 askId,
+        ClaimTransfers.Batch memory batch
+    ) internal returns (bool) {
+        bytes32 taker = self.orders[bidId].createdSequence > self.orders[askId].createdSequence ? bidId : askId;
+        return _sweepLevel(self, book, key, taker, batch) || _matchPair(self, book, key, bidId, askId, batch);
     }
 
     /// @dev Fill from the stored order `id` all the orders it can pay for at the best opposite level, if two or more.

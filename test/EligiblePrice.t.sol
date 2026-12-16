@@ -18,6 +18,8 @@ contract EligiblePriceTest is FormalRefA {
     uint256 private keptLeaves; // ids held by swept subtrees
     uint256 private keptBranches;
     uint256 private sweeps;
+    uint48 private created;
+    uint256 private early; // sweeps that a stale bound ended
     uint256 private partialSweeps;
 
     function _id(uint128 rank) private view returns (bytes32) {
@@ -37,6 +39,7 @@ contract EligiblePriceTest is FormalRefA {
 
     function _queue(bytes32 id, uint128 rank, uint256 give, uint256 ask) private {
         orders[id].owner = address(1);
+        orders[id].createdSequence = ++created;
         orders[id].priorityFee = uint64(rank >> 64);
         orders[id].sequence = type(uint64).max - uint64(rank);
         (orders[id].amountIn, orders[id].amountOutMin) = (uint128(give), uint128(ask));
@@ -81,21 +84,30 @@ contract EligiblePriceTest is FormalRefA {
 
     /// @dev Take the best orders one by one while the budget lasts, and compare with one call.
     function _sweep(uint256 budget) private {
+        _sweep(budget, created + 1);
+    }
+
+    function _sweep(uint256 budget, uint256 before) private {
         uint256 n = live.length;
         uint256 from = swept.length;
+        EligiblePrice.Swept memory got = EligiblePrice.sweep(level, orders, budget, before);
         uint256 give;
         uint256 ask;
         while (live.length != 0) {
             uint256 i = _first();
             bytes32 id = live[i];
-            if (ask + orders[id].amountOutMin > budget) break;
+            if (ask + orders[id].amountOutMin > budget || orders[id].createdSequence >= before) break;
+            // Every order ever queued is older than the taker: no bound can be stale, the sweep must be complete.
+            if (before <= created && swept.length - from == got.orderCount) {
+                ++early;
+                break;
+            }
             give += orders[id].amountIn;
             ask += orders[id].amountOutMin;
             swept.push(id);
             _forget(i);
         }
         uint256 count = swept.length - from;
-        EligiblePrice.Swept memory got = EligiblePrice.sweep(level, orders, budget);
         if (count < 2) {
             assertEq(got.orderCount + got.amountIn + got.amountOutMin, 0, "nothing to sweep");
             if (count == 1) {
@@ -190,7 +202,12 @@ contract EligiblePriceTest is FormalRefA {
             assertEq(o.parent, parent, "order names its parent");
             uint256 key =
                 uint256(EligiblePrice._price(uint256(o.amountIn) | uint256(o.amountOutMin) << 128)) << 128 | _rank(id);
-            return Sub(1, key, key, uint256(o.amountIn) | uint256(o.amountOutMin) << 112 | 1 << 224);
+            return Sub(
+                1,
+                key,
+                key,
+                uint256(o.amountIn) | uint256(o.amountOutMin) << 100 | 1 << 200 | uint256(o.createdSequence) << 220
+            );
         }
         EligiblePrice.Branch memory b = level.branches[ref];
         assertEq(b.parent, parent, "branch parent");
@@ -199,8 +216,11 @@ contract EligiblePriceTest is FormalRefA {
         Sub memory r = _walk(b.right, ref, b.bit);
         assertTrue((l.hi >> b.bit) & 1 == 0 && (r.lo >> b.bit) & 1 == 1, "split by the bit");
         assertEq(l.lo >> b.bit >> 1, r.hi >> b.bit >> 1, "common prefix");
-        assertEq(b.sums, l.sums + r.sums, "sums");
-        return Sub(l.leaves + r.leaves, l.lo, r.hi, b.sums);
+        uint256 low = (1 << 220) - 1;
+        assertEq(b.sums & low, (l.sums & low) + (r.sums & low), "sums");
+        uint256 latest = l.sums >> 220 > r.sums >> 220 ? l.sums >> 220 : r.sums >> 220;
+        assertGe(b.sums >> 220, latest, "bounds the latest order");
+        return Sub(l.leaves + r.leaves, l.lo, r.hi, b.sums & low | latest << 220);
     }
 
     function _campaign(uint256 seed, bool buy, bool ties, uint256 steps) private {
@@ -217,7 +237,9 @@ contract EligiblePriceTest is FormalRefA {
                 for (uint256 j; j < live.length; ++j) {
                     all += orders[live[j]].amountOutMin;
                 }
-                _sweep((seed >> 16) % 5 == 0 ? all : (seed >> 24) % (all + 1));
+                uint256 budget = (seed >> 16) % 5 == 0 ? all : (seed >> 24) % (all + 1);
+                // Half of the takers are older than some of the level.
+                _sweep(budget, (seed >> 160) % 2 == 0 ? created + 1 : created + 1 - (seed >> 168) % (created / 2 + 1));
             } else {
                 // A few bids and many ages, so ranks differ in high and low bits. `ties` draws from few limits.
                 uint128 rank = uint128((seed >> 16) % 3) << 64 | uint128((seed >> 24) % 4096);
@@ -238,6 +260,7 @@ contract EligiblePriceTest is FormalRefA {
         _campaign(7, true, false, 120);
         assertGt(partialSweeps, 3);
         assertGt(sweeps, partialSweeps, "whole levels too");
+        emit log_named_uint("ended early by a stale bound", early);
         emit log_named_uint("sweeps", sweeps);
         emit log_named_uint("partial", partialSweeps);
         emit log_named_uint("orders", swept.length);
@@ -298,6 +321,16 @@ contract EligiblePriceTest is FormalRefA {
         _check(false);
     }
 
+    function test_takesOnlyOlderOrders() public {
+        _put(9, 3, 1);
+        _put(8, 3, 1);
+        _put(7, 2, 1);
+        _sweep(type(uint128).max, 3); // the third was created at 3, so it would be the maker
+        assertEq(swept.length, 2);
+        assertEq(live.length, 1);
+        _check(true);
+    }
+
     /// @notice Sums that outgrow their field make a subtree unsweepable as a whole, never wrong, and cause no revert.
     function test_hugeOrderOnlyBlocksItself() public {
         _put(1, 3, 1);
@@ -305,7 +338,7 @@ contract EligiblePriceTest is FormalRefA {
         _put(3, 2, 1);
         _queue(keccak256("huge"), 4, type(uint128).max, type(uint128).max);
         assertEq(level.branches[uint32(level.root)].sums, type(uint256).max, "unknown");
-        EligiblePrice.Swept memory got = EligiblePrice.sweep(level, orders, type(uint128).max);
+        EligiblePrice.Swept memory got = EligiblePrice.sweep(level, orders, type(uint128).max, created + 1);
         assertEq(got.orderCount, 3, "the orders ahead of it still go");
         assertEq(got.amountIn, 8);
         assertEq(got.nextOrderId, keccak256("huge"));

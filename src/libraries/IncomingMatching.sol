@@ -191,17 +191,21 @@ library IncomingMatching {
             return (false, 0);
         }
         ClaimTransfers.Batch memory batch;
-        // Only the newest order may sweep: everything resting is older, so each swept maker sets its own price.
-        bool newest = book.nextSequence == incoming.createdSequence;
         while (matched < AsyncMatching.MAX_MATCHES_PER_CALL) {
             bytes32 bid = _best(self, book, incoming, id, true);
             bytes32 ask = _best(self, book, incoming, id, false);
             if (bid == bytes32(0) || ask == bytes32(0)) break;
             if (!_crosses(self, incoming, id, bid, ask)) break;
             if (bid != id && ask != id) {
-                if (!AsyncMatching._matchPair(self, book, key, bid, ask, batch)) break;
+                // The arrival is not in the tree yet. On the maker's tick it may belong between orders that a sweep
+                // would take together, so that tick is matched in pairs, which looks at the arrival each time.
+                bool inTheWay =
+                    incoming.amountIn != 0 && incoming.price == self.orders[incoming.isBuy ? bid : ask].price;
+                if (!(inTheWay
+                            ? AsyncMatching._matchPair(self, book, key, bid, ask, batch)
+                            : AsyncMatching._matchBest(self, book, key, bid, ask, batch))) break;
             } else if (
-                !(newest && _sweepLevel(self, book, key, id, incoming, batch))
+                !_sweepLevel(self, book, key, id, incoming, batch)
                     && !_match(self, book, key, id, incoming, bid, ask, batch)
             ) {
                 break;

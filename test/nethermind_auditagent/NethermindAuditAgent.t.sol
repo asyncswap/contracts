@@ -410,10 +410,11 @@ contract NethermindAuditAgentTest is SetupHook {
         for (uint160 i = 1; i <= 9; ++i) {
             lastMaker = address(2000 + i);
             topUp(lastMaker, 2 ether);
-            _submit(_order(lastMaker, true, 1 ether, 0.9 ether));
+            // One tick each, so no level can be swept whole.
+            _submit(_order(lastMaker, true, 1 ether, 0.9 ether + i * 1e14));
         }
         _submit(_order(bob, false, 20 ether, 20 ether));
-        bytes32 backlogAsk = _id(_order(lastMaker, true, 1 ether, 0.9 ether));
+        bytes32 backlogAsk = _id(_order(lastMaker, true, 1 ether, 0.9 ether + 9e14));
         assertEq(hook.asyncOrder(poolId, backlogAsk), 1 ether, "precondition: the cap left a crossed ask");
 
         // A newer ask at a worse price (0.95) arrives.

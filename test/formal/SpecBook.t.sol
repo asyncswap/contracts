@@ -505,7 +505,8 @@ contract SpecBookFormalTest is Test {
                 sequence: x.seq,
                 priorityFee: x.fee,
                 leaf: 0,
-                parent: 0
+                parent: 0,
+                epoch: 0
             })
         );
         if (!perturb) return id;
@@ -584,6 +585,7 @@ contract SpecBookFormalTest is Test {
                 if (r.isBuy == o.isBuy && r.price == o.price) {
                     o.sequence = r.sequence;
                     o.priorityFee = r.priorityFee;
+                    (o.amountIn, o.amountOutMin) = (r.amountIn, r.amountOutMin); // the exact price is part of the key
 
                     h.setOrder(PID, id, o);
                     return true;

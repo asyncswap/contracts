@@ -64,9 +64,11 @@ library AsyncFiller {
         /// @dev Position in the price level's queue, written by `EligiblePrice` only.
         uint32 leaf;
         uint32 parent;
+        /// @dev The level's epoch when the order was queued. An older epoch means a sweep emptied the level since.
+        uint40 epoch;
     }
 
-    /// @dev Orders at one price, highest bid first, then earliest. `EligiblePrice` owns every field.
+    /// @dev Orders at one price tick, best exact price first, then highest bid, then earliest. `EligiblePrice` owns every field.
     struct PriceLevel {
         uint32 root;
         uint32 size;
@@ -74,6 +76,8 @@ library AsyncFiller {
         uint32 freeLeaf;
         uint32 nextBranch;
         uint32 freeBranch;
+        /// @dev Times a sweep emptied the level.
+        uint40 epoch;
         mapping(uint32 leaf => bytes32 orderId) orderIds;
         mapping(uint32 branch => EligiblePrice.Branch) branches;
     }
@@ -194,7 +198,8 @@ library AsyncFiller {
                 priorityFee: uint64(priorityFee),
                 price: price,
                 leaf: 0,
-                parent: 0
+                parent: 0,
+                epoch: 0
             })
         );
         _append(self, book, id);
@@ -280,14 +285,13 @@ library AsyncFiller {
         return (EligiblePrice.extreme(priceLevel, true), EligiblePrice.extreme(priceLevel, false), priceLevel.size);
     }
 
-    function bestAtPrice(State storage self, Book storage book, bool isBuy, uint128 price)
+    function bestAtPrice(State storage, Book storage book, bool isBuy, uint128 price)
         internal
         view
         returns (bytes32 id)
     {
-        // The exact extremum comes first; fee and age break exact-price ties.
-        PriceLevel storage l = isBuy ? book.bidLevels[price] : book.askLevels[price];
-        return EligiblePrice.best(l, self.orders, EligiblePrice.mostPermissive(l, self.orders, isBuy), isBuy);
+        // The best exact price comes first; fee and age break ties.
+        return EligiblePrice.extreme(isBuy ? book.bidLevels[price] : book.askLevels[price], true);
     }
 
     /// @notice Maker-only price update: `caller` must equal `order.owner` (the maker directly, or the
@@ -505,7 +509,7 @@ library AsyncFiller {
             if (isBuy) book.bids.insert(price);
             else book.asks.insert(price);
         }
-        EligiblePrice.insert(priceLevel, self.orders, id, isBuy);
+        EligiblePrice.insert(priceLevel, self.orders, id);
         ++book.openOrderCount;
     }
 
@@ -513,7 +517,7 @@ library AsyncFiller {
         OrderInfo storage order = self.orders[id];
         (bool isBuy, uint24 price) = (order.isBuy, order.price);
         PriceLevel storage priceLevel = isBuy ? book.bidLevels[price] : book.askLevels[price];
-        EligiblePrice.remove(priceLevel, self.orders, id, isBuy);
+        EligiblePrice.remove(priceLevel, self.orders, id);
         --book.openOrderCount;
         if (priceLevel.size == 0) {
             // The emptied level keeps its released ids, which are reused at this price.
@@ -522,11 +526,12 @@ library AsyncFiller {
         }
     }
 
-    /// @dev Refresh even when a partial fill changes neither the price key nor remaining bid.
-    function refreshExactPrice(State storage self, Book storage book, bytes32 id) internal {
+    /// @dev Refresh even when a partial fill changes neither the price key nor remaining bid. `oldAmounts` is the
+    ///      order's slot 1 (amountIn | amountOutMin << 128) before that fill.
+    function refreshExactPrice(State storage self, Book storage book, bytes32 id, uint256 oldAmounts) internal {
         OrderInfo storage order = self.orders[id];
         (bool isBuy, uint24 price) = (order.isBuy, order.price);
-        EligiblePrice.refresh(isBuy ? book.bidLevels[price] : book.askLevels[price], self.orders, id, isBuy);
+        EligiblePrice.refresh(isBuy ? book.bidLevels[price] : book.askLevels[price], self.orders, id, oldAmounts);
     }
 
     function mostPermissiveAtPrice(State storage self, Book storage book, bool isBuy, uint128 price)

@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import {FormalBase} from "./FormalBase.sol";
 import {AsyncSwap} from "@async-swap/AsyncSwap.sol";
+import {EligiblePrice} from "@async-swap/libraries/EligiblePrice.sol";
 import {AsyncFiller} from "@async-swap/libraries/AsyncFiller.sol";
 import {AsyncOrder} from "@async-swap/types/AsyncOrder.sol";
 import {PoolId} from "v4-core/types/PoolId.sol";
@@ -44,6 +45,7 @@ abstract contract FormalSlotsB is FormalBase {
 
     /// @dev Write a typed `OrderInfo` record into `asyncOrders[pid].orders[id]`.
     function _storeOrder(PoolId pid, bytes32 id, AsyncFiller.OrderInfo memory o) internal {
+        o.parent &= EligiblePrice.LEAF - 1; // a real link is an id below LEAF; all ones would mark a swept order
         bytes32 s = _orderSlot(pid, id);
         vm.store(
             address(hook),

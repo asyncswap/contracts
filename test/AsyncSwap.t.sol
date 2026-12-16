@@ -694,6 +694,7 @@ contract AsyncSwapTest is SetupHook {
         for (uint160 i = 1; i <= 9; ++i) {
             address maker = address(1000 + i);
             topUp(maker, 2 ether);
+            askMinimum = 0.9 ether + i * 1e14; // one tick each, so no level can be swept whole
             AsyncOrder memory ask = _orderFromMaker(maker, true, askInput, askMinimum);
             vm.startPrank(maker);
             token0.approve(address(router), askInput);
@@ -725,6 +726,7 @@ contract AsyncSwapTest is SetupHook {
         assertTrue(found, "one ask remains after eight-match automatic cap");
         for (uint160 i = 1; i <= 9; ++i) {
             address maker = address(1000 + i);
+            askMinimum = 0.9 ether + i * 1e14;
             bytes32 askId = _orderIdFor(maker, true, _expectedSalt(maker, askInput, askMinimum));
             (uint256 remaining,) = hook.asyncOrderInfo(poolId, askId);
             assertEq(remaining, i == 9 ? askInput : 0, "price-time matching leaves only the ninth order");

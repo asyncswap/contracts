@@ -204,7 +204,8 @@ contract AsyncSwapAddOrderFormalTest is FormalSlotsB {
             sequence: seq,
             priorityFee: uint64(o.priorityFee % 2 ** 64),
             leaf: 0,
-            parent: 0
+            parent: 0,
+            epoch: 0
         });
     }
 

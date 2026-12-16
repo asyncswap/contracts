@@ -84,7 +84,9 @@ contract MatchingReferenceTest is SetupHook {
         uint256 feeSpent = r.fee * consumed / r.input;
         quoteClaims[address(hook.feeVault())] += feeSpent;
         r.fee -= feeSpent;
-        r.minimum = _ceil(r.minimum * rest, r.input);
+        uint256 minimum = _ceil(r.minimum * rest, r.input);
+        bool moved = feeSpent != 0 || minimum * r.input != r.minimum * rest;
+        r.minimum = minimum;
         r.input = rest;
         if (rest == 0 || (r.order.zeroForOne ? r.minimum : rest) < hookMinOrderUsd * 1e6) {
             if (rest != 0) {
@@ -103,6 +105,8 @@ contract MatchingReferenceTest is SetupHook {
             if (_tick(r) != oldTick) {
                 r.sequence = ++sequence;
                 _leave(r, oldTick);
+            } else if (moved) {
+                _leave(r, oldTick); // its old place in the tick
             }
         }
     }
@@ -110,7 +114,7 @@ contract MatchingReferenceTest is SetupHook {
     /// @dev The sweep rule, one order at a time: at the best opposite tick, if it is strictly better than the taker's,
     ///      keep taking the best order while it is older than the taker, which can pay its whole minimum. Two or more
     ///      make a sweep, and each fills at its own limit. `got` is what the hook swept at this point: never more, and
-    ///      less only when a newer order that is gone may have left its sequence in the tree.
+    ///      less only when a newer order that left its place may have left its sequence behind.
     function _sweepModel(uint256 taker, uint256 best, uint256 got) internal returns (bool) {
         RefOrder storage t = refs[taker];
         uint128 tick = _tick(refs[best]);
@@ -132,7 +136,7 @@ contract MatchingReferenceTest is SetupHook {
             for (uint256 i; i < count; ++i) {
                 refs[picks[i]].input = inputs[i];
             }
-            if (count > 1) _assertStale(!t.order.zeroForOne, tick, t.created);
+            if (count > 1) _assertStale(t, tick);
             return false;
         }
         assertEq(count, got, "swept more than the rule allows");
@@ -140,7 +144,7 @@ contract MatchingReferenceTest is SetupHook {
             ++partialSweeps;
             RefOrder storage r = refs[best];
             if (r.created < t.created && owed + r.minimum <= t.input) {
-                _assertStale(!t.order.zeroForOne, tick, t.created);
+                _assertStale(t, tick);
             }
         }
         address vault = address(hook.feeVault());
@@ -164,16 +168,20 @@ contract MatchingReferenceTest is SetupHook {
         return true;
     }
 
-    /// @dev The one reason to stop early: a newer order was queued on this tick and left it.
-    function _assertStale(bool sells, uint128 tick, uint64 created) internal {
+    /// @dev The reason to stop early, apart from an arrival in the way: a newer order left its place on this
+    ///      tick, for another tick or for another place on the same one (its bid or exact limit changed).
+    function _assertStale(RefOrder storage taker, uint128 tick) internal {
         ++shortSweeps;
-        // An arrival that is not in the tree yet stops sweeps of its own tick.
+        bool sells = !taker.order.zeroForOne;
+        // An arrival that is not in the tree yet stops sweeps of its own tick, and sweeps by an order on it.
         RefOrder storage last = refs[refs.length - 1];
-        if (submitting && last.input != 0 && last.order.zeroForOne == sells && _tick(last) == tick) return;
-        assertGt(latestGone[sells][tick], created, "sweep ended early without a reason");
+        if (submitting && last.input != 0 && _tick(last) == (last.order.zeroForOne == sells ? tick : _tick(taker))) {
+            return;
+        }
+        assertGt(latestGone[sells][tick], taker.created, "sweep ended early without a reason");
     }
 
-    /// @dev Order `r` is about to leave its tick.
+    /// @dev Order `r` leaves its place on `tick`.
     function _leave(RefOrder storage r, uint128 tick) internal {
         uint64 latest = latestGone[r.order.zeroForOne][tick];
         if (r.created > latest) latestGone[r.order.zeroForOne][tick] = r.created;
@@ -340,6 +348,7 @@ contract MatchingReferenceTest is SetupHook {
         router.topUpPriorityFee(r.order, addedFee);
         r.fee += addedFee;
         r.sequence = ++sequence;
+        _leave(r, _tick(r));
         _check();
     }
 

@@ -78,7 +78,11 @@ contract MatchingHandler is Test {
         );
         _record(order);
         ++submissions;
-        // Pay out whatever the order swept, so escrow must equal the open orders exactly.
+        _claimSwept();
+    }
+
+    /// @dev Pay out whatever was just swept, so escrow must equal the open orders exactly.
+    function _claimSwept() internal {
         uint256 before = hook.poolManager().balanceOf(address(hook), 0);
         uint256 beforeUsdc = hook.poolManager().balanceOf(address(hook), uint160(address(usdc)));
         hook.claimSwept(key, ids);
@@ -140,6 +144,7 @@ contract MatchingHandler is Test {
 
     function clear(uint8 count) external {
         router.matchBook(key, uint8(bound(count, 1, 8)));
+        _claimSwept();
     }
 
     /// @dev Permissionless retry of a resting order against pool LPs. Counts only real fills.

@@ -30,7 +30,7 @@ library EligiblePrice {
         uint32 right;
         uint8 bit;
         /// @dev Below this branch: amountIn (low 100 bits), amountOutMin (100), the number of orders (20) and the latest
-        ///      `createdSequence` (36), or `UNKNOWN`. The last is an upper bound: it stays when that order leaves.
+        ///      `createdSequence` (36), or `UNKNOWN`. The last is an upper bound: it stays when that order leaves or moves.
         uint256 sums;
     }
 
@@ -196,7 +196,8 @@ library EligiblePrice {
     /// @dev The orders' records are not touched, except the link of one that is cut off alone. They stay as the makers'
     ///      claims to `amountOutMin` each (`LevelSweep.claim`). Both passes follow one path down the tree: at each branch
     ///      the better child is either cut off, if all of it qualifies, or it is where the path goes on. A bound on
-    ///      creation left by an order that is gone can end a sweep early, never late; the next one goes on from there.
+    ///      creation left by an order that is gone, or has moved within the level, can end a sweep early, never late; the
+    ///      next one goes on from there.
     function sweep(
         AsyncFiller.PriceLevel storage level,
         mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,

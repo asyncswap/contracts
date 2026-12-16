@@ -199,6 +199,8 @@ library IncomingMatching {
             if (bid != id && ask != id) {
                 // The arrival is not in the tree yet. On the maker's tick it may belong between orders that a sweep
                 // would take together, so that tick is matched in pairs, which looks at the arrival each time.
+                // The same test also holds back a taker that shares the arrival's tick. That is only less efficient:
+                // its makers fill at the same prices in pairs.
                 bool inTheWay =
                     incoming.amountIn != 0 && incoming.price == self.orders[incoming.isBuy ? bid : ask].price;
                 if (!(inTheWay

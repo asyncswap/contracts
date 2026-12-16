@@ -35,6 +35,7 @@ contract MatchingHandler is Test {
     bool[] internal sells;
     bool public priority;
     uint256 public submissions;
+    uint256 public sweeps;
     uint256 public cancellations;
     uint256 public updates;
     uint256 public lpFills;
@@ -77,6 +78,14 @@ contract MatchingHandler is Test {
         );
         _record(order);
         ++submissions;
+        // Pay out whatever the order swept, so escrow must equal the open orders exactly.
+        uint256 before = hook.poolManager().balanceOf(address(hook), 0);
+        uint256 beforeUsdc = hook.poolManager().balanceOf(address(hook), uint160(address(usdc)));
+        hook.claimSwept(key, ids);
+        if (
+            hook.poolManager().balanceOf(address(hook), 0) != before
+                || hook.poolManager().balanceOf(address(hook), uint160(address(usdc))) != beforeUsdc
+        ) ++sweeps;
     }
 
     function cancel(uint256 index) external {

@@ -15,6 +15,7 @@ import {TickMath} from "v4-core/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/libraries/StateLibrary.sol";
 import {TickBitmap} from "@async-swap/libraries/TickBitmap.sol";
 import {EligiblePrice} from "@async-swap/libraries/EligiblePrice.sol";
+import {LevelSweep} from "@async-swap/libraries/LevelSweep.sol";
 import {DynamicFeeOrdering} from "@async-swap/libraries/DynamicFeeOrdering.sol";
 
 /// @notice Linked matching module operating on the hook's order and radix-book storage.
@@ -124,7 +125,9 @@ library AsyncMatching {
         if (self.orders[incomingId].amountIn == 0) revert AsyncFiller.OrderNotFound();
         // Admission has already inserted and funded the order. Use the same book-wide
         // priority rule for arrivals and backlog, sharing one bounded match budget.
-        return matchBook(self, book, key, MAX_MATCHES_PER_CALL);
+        // Only the newest order may sweep: everything resting is older, so each swept maker sets its own price.
+        bool newest = book.nextSequence == self.orders[incomingId].createdSequence;
+        return _matchBook(self, book, key, MAX_MATCHES_PER_CALL, newest ? incomingId : bytes32(0));
     }
 
     function matchBook(
@@ -134,16 +137,67 @@ library AsyncMatching {
         uint8 maxMatches
     ) public returns (uint8 matched) {
         if (maxMatches == 0 || maxMatches > MAX_MATCHES_PER_CALL) revert InvalidMatchBound();
+        return _matchBook(self, book, key, maxMatches, bytes32(0));
+    }
+
+    /// @dev `sweeper` is an order that may sweep while it is the best on its side (zero: none). One sweep counts as one
+    ///      match, since its cost does not grow with the number of orders it fills.
+    function _matchBook(
+        AsyncFiller.State storage self,
+        AsyncFiller.Book storage book,
+        PoolKey calldata key,
+        uint8 maxMatches,
+        bytes32 sweeper
+    ) private returns (uint8 matched) {
         ClaimTransfers.Batch memory batch;
         while (matched < maxMatches) {
             (bytes32 bidId, bytes32 askId) = _bookPair(self, book);
             if (bidId == bytes32(0)) break;
-            if (!_matchPair(self, book, key, bidId, askId, batch)) break;
+            bool swept = sweeper != bytes32(0) && (bidId == sweeper || askId == sweeper)
+                && _sweepLevel(self, book, key, sweeper, batch);
+            if (!swept && !_matchPair(self, book, key, bidId, askId, batch)) break;
             unchecked {
                 ++matched;
             }
         }
         ClaimTransfers.flush(batch, self.poolManager);
+    }
+
+    /// @dev Fill from the stored order `id` all the orders it can pay for at the best opposite level, if two or more.
+    function _sweepLevel(
+        AsyncFiller.State storage self,
+        AsyncFiller.Book storage book,
+        PoolKey calldata key,
+        bytes32 id,
+        ClaimTransfers.Batch memory batch
+    ) private returns (bool) {
+        AsyncFiller.OrderInfo memory taker = self.orders[id];
+        EligiblePrice.Swept memory swept = LevelSweep.take(self, book, key.toId(), id, taker);
+        if (swept.amountIn == 0) return false;
+        _creditSweep(self, key, id, taker, swept, batch);
+        uint256 refund =
+            _reduceAfterMatch(self, book, key, ReductionParams(id, swept.amountOutMin, swept.amountIn), batch, true);
+        ClaimTransfers.credit(
+            batch, self.poolManager, taker.zeroForOne ? key.currency0 : key.currency1, taker.owner, refund
+        );
+        return true;
+    }
+
+    /// @dev The sweeper is paid now; the vault gets its 0.02%. What the sweeper paid, and the swept orders' bids,
+    ///      stay in the hook's claims until the makers are paid.
+    function _creditSweep(
+        AsyncFiller.State storage self,
+        PoolKey calldata key,
+        bytes32 id,
+        AsyncFiller.OrderInfo memory taker,
+        EligiblePrice.Swept memory swept,
+        ClaimTransfers.Batch memory batch
+    ) internal {
+        Currency output = taker.zeroForOne ? key.currency1 : key.currency0;
+        uint256 fee = AsyncFiller.tradeFee(swept.amountIn);
+        ClaimTransfers.credit(batch, self.poolManager, output, taker.owner, swept.amountIn - fee);
+        ClaimTransfers.credit(batch, self.poolManager, output, self.feeVault, fee);
+        emit AsyncFiller.OrderFeeAccrued(key.toId(), id, output, fee);
     }
 
     function _bookPair(AsyncFiller.State storage self, AsyncFiller.Book storage book)
@@ -470,10 +524,12 @@ library AsyncMatching {
             if (priceChanged) info.sequence = ++book.nextSequence;
             AsyncFiller._append(self, book, params.id);
         } else {
+            // Reused for both old amounts, packed as stored, to keep the stack shallow.
+            oldInput |= uint256(info.amountOutMin) << 128;
             info.amountIn = uint128(remainingInput);
             info.amountOutMin = uint128(remainingMinimum);
             info.priorityFee = uint64(unfilledPriorityFee);
-            AsyncFiller.refreshExactPrice(self, book, params.id);
+            AsyncFiller.refreshExactPrice(self, book, params.id, oldInput);
         }
         return 0;
     }

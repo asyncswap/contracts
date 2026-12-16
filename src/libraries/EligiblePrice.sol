@@ -4,15 +4,20 @@ pragma solidity 0.8.26;
 import {AsyncFiller} from "./AsyncFiller.sol";
 import {BitMath} from "v4-core/libraries/BitMath.sol";
 
-/// @notice The orders of one price level: a radix tree on queue rank (highest bid first, then earliest) whose
-///         branches also summarize the most permissive exact limit below them.
-/// @dev A buy subtree's bound is its maximum limit; a sell subtree's its minimum. This is an existence certificate,
-///      not an approximation of an order's limit.
+/// @notice The orders of one price level: a radix tree in matching order (best exact price first, then highest bid, then
+///         earliest) whose branches also hold the sums of everything below them.
+/// @dev Because the order of the tree is the order of matching, what a taker can afford is always a run of subtrees at the
+///      better end. `sweep` cuts those off whole, as Warp's on-chain matching engine does (Poon and Jeffrey, SBC 2023),
+///      so it costs the depth of the tree and not the number of orders.
 ///
 ///      A leaf is one slot, `PriceLevel.orderIds[leaf]`. Everything else about it is in the order itself: its rank,
-///      leaf id and parent share `OrderInfo` slot 2, and its exact limit is slot 1. Branches take two slots: the
-///      node and the bound. References to a child carry `LEAF` when the child is a leaf; ids start at 1, so a zero
-///      reference is empty. Released leaf ids are linked through `orderIds`, released branch ids through `parent`.
+///      leaf id and parent share `OrderInfo` slot 2, and its amounts are slot 1. Branches take two slots: the node and
+///      the sums. References to a child carry `LEAF` when the child is a leaf; ids start at 1, so a zero reference is
+///      empty. Released leaf ids are linked through `orderIds`, released branch ids through `parent`.
+///
+///      An order is queued exactly when the level's epoch is still its own and its chain of parents ends at the root. A
+///      swept subtree ends at `DETACHED` instead; its ids are not reused until the level is swept empty, which starts a
+///      new epoch.
 library EligiblePrice {
     struct Ratio {
         uint128 numerator;
@@ -24,12 +29,27 @@ library EligiblePrice {
         uint32 left;
         uint32 right;
         uint8 bit;
-        Ratio bound;
+        /// @dev Below this branch: amountIn (low 112 bits), amountOutMin (112) and the number of orders (32), or `UNKNOWN`.
+        uint256 sums;
+    }
+
+    /// @dev What `sweep` filled. `nextOrderId` is the best order left in the level, zero if none is: the sweep took every
+    ///      order queued ahead of it.
+    struct Swept {
+        uint256 amountIn;
+        uint256 amountOutMin;
+        uint32 orderCount;
+        bytes32 nextOrderId;
     }
 
     error OrderNotQueued();
     error NodeIdOverflow();
 
+    /// @dev Sums that outgrew 112 bits. It stays on a branch until the branch is released. Such a subtree is never taken
+    ///      whole, but its children can be, and pairwise matching does not read sums.
+    uint256 private constant UNKNOWN = type(uint256).max;
+    /// @dev Parent of a swept subtree. Ids stay below `LEAF`.
+    uint32 private constant DETACHED = type(uint32).max;
     /// @dev Set on a reference to a leaf.
     uint32 internal constant LEAF = 1 << 31;
 
@@ -40,6 +60,7 @@ library EligiblePrice {
     uint256 private constant FREE_LEAF = 96;
     uint256 private constant NEXT_BRANCH = 128;
     uint256 private constant FREE_BRANCH = 160;
+    uint256 private constant EPOCH = 192; // 40 bits
 
     // `Branch` slot 0.
     uint256 private constant PARENT = 0;
@@ -47,9 +68,15 @@ library EligiblePrice {
     uint256 private constant RIGHT = 64;
     uint256 private constant BIT = 96;
 
+    // `Branch` slot 1, and the running sums.
+    uint256 private constant FIELD = type(uint112).max;
+    uint256 private constant OUT = 112;
+    uint256 private constant COUNT = 224;
+
     // `OrderInfo` slot 2. The low 128 bits are the bid (high) and sequence (low).
     uint256 private constant ORDER_LEAF = 152;
     uint256 private constant ORDER_PARENT = 184;
+    uint256 private constant ORDER_EPOCH = 216; // 40 bits
 
     /// @dev Exact comparison of positive-denominator ratios with 128-bit terms, so neither product can overflow 256 bits.
     function le(Ratio memory a, Ratio memory b) internal pure returns (bool result) {
@@ -61,14 +88,21 @@ library EligiblePrice {
     /* ------------------------------------------------------------ updates */
     // Linked updates keep matching bytecode below the size limit; storage stays in the caller.
 
-    /// @notice Queue order `id` under the rank, and with the limit, its record holds.
-    /// @dev Ranks are unique in a book: every (re)entry takes a fresh sequence, or returns under the one it had.
+    /// @notice Queue order `id` where its record puts it.
+    /// @dev Sequences are unique in a book: every (re)entry takes a fresh one, or returns under the one it had.
     function insert(
         AsyncFiller.PriceLevel storage level,
         mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
-        bytes32 id,
-        bool isBuy
+        bytes32 id
     ) public {
+        _insert(level, orders, id);
+    }
+
+    function _insert(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        bytes32 id
+    ) private {
         uint256 header = _header(level);
         uint32 leaf = _field(header, FREE_LEAF);
         if (leaf != 0) {
@@ -82,25 +116,37 @@ library EligiblePrice {
 
         uint32 parent;
         if (_field(header, ROOT) == 0) header = _set(header, ROOT, leaf | LEAF);
-        else (header, parent) = _split(level, orders, header, id, leaf | LEAF, isBuy);
-        _setQueueWord(orders, id, _set(_set(_queueWord(orders, id), ORDER_LEAF, leaf), ORDER_PARENT, parent));
+        else (header, parent) = _split(level, orders, header, id, leaf | LEAF);
+        uint256 order = _set(_set(_queueWord(orders, id), ORDER_LEAF, leaf), ORDER_PARENT, parent);
+        _setQueueWord(orders, id, order << 40 >> 40 | uint256(uint40(header >> EPOCH)) << ORDER_EPOCH);
         _setHeader(level, header);
     }
 
-    /// @notice Take order `id` out of the queue.
+    /// @notice Take order `id` out of the queue. Reverts for an order that is not in it, swept orders included.
     function remove(
         AsyncFiller.PriceLevel storage level,
         mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
-        bytes32 id,
-        bool isBuy
+        bytes32 id
     ) public {
+        _remove(level, orders, id, _pack(_amounts(orders, id)));
+    }
+
+    /// @dev `sums` is what the order was counted as.
+    function _remove(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        bytes32 id,
+        uint256 sums
+    ) private {
         uint256 order = _queueWord(orders, id);
         uint32 leaf = _field(order, ORDER_LEAF);
+        uint256 header = _header(level);
+        if (uint40(order >> ORDER_EPOCH) != uint40(header >> EPOCH)) revert OrderNotQueued();
         // Fails for an order that is not queued at this price: ids are hashes, released leaves hold small links.
         if (level.orderIds[leaf] != id) revert OrderNotQueued();
         uint32 branch = _field(order, ORDER_PARENT);
+        if (branch == DETACHED) revert OrderNotQueued();
 
-        uint256 header = _header(level);
         level.orderIds[leaf] = bytes32(uint256(_field(header, FREE_LEAF)));
         header = _set(header, FREE_LEAF, leaf);
         header = _set(header, SIZE, _field(header, SIZE) - 1);
@@ -112,88 +158,196 @@ library EligiblePrice {
         uint256 node = _node(level, branch);
         uint32 sibling = _field(node, LEFT) == leaf | LEAF ? _field(node, RIGHT) : _field(node, LEFT);
         uint32 grandparent = _field(node, PARENT);
+        // Walks to the root, so it reverts here if the order is in a swept subtree.
+        _recount(level, grandparent, sums, 0);
         _setParent(level, orders, sibling, grandparent);
-        // The branch is unreachable now. Link its id and keep the rest of the record: rewriting a nonzero slot on
-        // reuse is cheaper than clearing it here and filling it again.
-        _setNode(level, branch, _set(node, PARENT, _field(header, FREE_BRANCH)));
-        header = _set(header, FREE_BRANCH, branch);
-        if (grandparent == 0) {
-            _setHeader(level, _set(header, ROOT, sibling));
-            return;
-        }
-        _replaceChild(level, grandparent, branch, sibling);
+        header = _release(level, header, branch, node);
+        if (grandparent == 0) header = _set(header, ROOT, sibling);
+        else _replaceChild(level, grandparent, branch, sibling);
         _setHeader(level, header);
-        _repair(level, orders, grandparent, isBuy);
     }
 
-    /// @notice Update the bounds above a queued order whose amounts changed in place (a partial fill).
+    /// @notice Account for a queued order whose amounts changed in place (a partial fill). `oldAmounts` is its
+    ///         `OrderInfo` slot 1 before the change. Rounding can move its exact limit, and then its place.
     function refresh(
         AsyncFiller.PriceLevel storage level,
         mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
         bytes32 id,
-        bool isBuy
+        uint256 oldAmounts
     ) public {
-        _repair(level, orders, _field(_queueWord(orders, id), ORDER_PARENT), isBuy);
+        uint32 parent = _field(_queueWord(orders, id), ORDER_PARENT);
+        if (parent == 0) return; // alone in the level: no order to compare with, no branch to count in
+        uint256 amounts = _amounts(orders, id);
+        if (_price(amounts) == _price(oldAmounts)) {
+            _recount(level, parent, _pack(oldAmounts), _pack(amounts));
+        } else {
+            _remove(level, orders, id, _pack(oldAmounts));
+            _insert(level, orders, id);
+        }
     }
 
-    /// @dev Add order `id` as the new leaf `ref` to a nonempty tree: place a branch where its rank leaves the existing
+    /// @notice Fill, in matching order, as many whole orders as `budget` pays the minimum output of, if that is two or
+    ///         more. Otherwise change nothing and return zeros.
+    /// @dev The orders' records are not touched, except the link of one that is cut off alone. They stay as the makers'
+    ///      claims to `amountOutMin` each (`LevelSweep.claim`). Both passes follow one path down the tree: at each branch
+    ///      the better child is either affordable, and cut off, or it is where the path goes on.
+    function sweep(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        uint256 budget
+    ) public returns (Swept memory swept) {
+        uint256 header = _header(level);
+        uint32 cursor = _field(header, ROOT);
+        if (cursor & LEAF != 0 || cursor == 0) return swept;
+
+        uint256 taken = _sums(level, orders, cursor);
+        if (_affordable(taken, budget)) {
+            // The whole level, in one write. Ids restart from 1, so the next queue at this price overwrites the old
+            // nodes instead of growing.
+            _setHeader(level, uint256(uint40(header >> EPOCH) + 1) << EPOCH);
+            return _swept(taken, 0);
+        }
+
+        taken = 0;
+        while (cursor & LEAF == 0) {
+            uint256 node = _node(level, cursor);
+            uint256 next = _add(taken, _sums(level, orders, _field(node, RIGHT)));
+            bool take = _affordable(next, budget);
+            if (take) taken = next;
+            cursor = _field(node, take ? LEFT : RIGHT);
+        }
+        if (taken >> COUNT < 2) return swept;
+        _cut(level, orders, header, budget, taken);
+        return _swept(taken, level.orderIds[cursor ^ LEAF]);
+    }
+
+    /// @dev The second pass of `sweep`, which takes `taken` in all. The last node of the path always stays.
+    function _cut(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        uint256 header,
+        uint256 budget,
+        uint256 taken
+    ) private {
+        uint32 cursor = _field(header, ROOT);
+        uint32 anchor; // the last branch kept; the rest of the path is its right child
+        uint256 before; // cut off so far
+        bool loose; // branches between `anchor` and `cursor` were released
+        while (cursor & LEAF == 0) {
+            uint256 node = _node(level, cursor);
+            uint32 right = _field(node, RIGHT);
+            uint256 next = _add(before, _sums(level, orders, right));
+            if (_affordable(next, budget)) {
+                before = next;
+                _setParent(level, orders, right, DETACHED);
+                header = _release(level, header, cursor, node);
+                cursor = _field(node, LEFT);
+                loose = true;
+            } else {
+                if (loose) header = _link(level, orders, header, anchor, cursor);
+                // Everything still to be cut is below this branch.
+                if (before != taken) _uncount(level, cursor, taken - before);
+                anchor = cursor;
+                cursor = right;
+                loose = false;
+            }
+        }
+        if (loose) header = _link(level, orders, header, anchor, cursor);
+        _setHeader(level, _set(header, SIZE, _field(header, SIZE) - uint32(taken >> COUNT)));
+    }
+
+    function _uncount(AsyncFiller.PriceLevel storage level, uint32 id, uint256 sums) private {
+        Branch storage branch = level.branches[id];
+        uint256 old = branch.sums;
+        if (old != UNKNOWN) branch.sums = old - sums;
+    }
+
+    /// @dev Put an unreachable branch on the free list. The rest of its record stays: rewriting a nonzero slot on reuse is
+    ///      cheaper than clearing it here and filling it again.
+    function _release(AsyncFiller.PriceLevel storage level, uint256 header, uint32 branch, uint256 node)
+        private
+        returns (uint256)
+    {
+        _setNode(level, branch, _set(node, PARENT, _field(header, FREE_BRANCH)));
+        return _set(header, FREE_BRANCH, branch);
+    }
+
+    /// @dev Make `child` the right child of `anchor`, or the root.
+    function _link(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        uint256 header,
+        uint32 anchor,
+        uint32 child
+    ) private returns (uint256) {
+        _setParent(level, orders, child, anchor);
+        if (anchor == 0) return _set(header, ROOT, child);
+        _setNode(level, anchor, _set(_node(level, anchor), RIGHT, child));
+        return header;
+    }
+
+    /// @dev Add order `id` as the new leaf `ref` to a nonempty tree: place a branch where its key leaves the existing
     ///      paths. Returns the updated header and the new branch.
     function _split(
         AsyncFiller.PriceLevel storage level,
         mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
         uint256 header,
         bytes32 id,
-        uint32 ref,
-        bool isBuy
+        uint32 ref
     ) private returns (uint256, uint32 branch) {
-        (uint32 cursor, uint256 node) = _locate(level, orders, _field(header, ROOT), ref, _rank(_queueWord(orders, id)));
+        uint256 sums = _pack(_amounts(orders, id));
+        (uint32 cursor, uint256 node) = _locate(level, orders, _field(header, ROOT), ref, _key(orders, id), sums);
         (header, branch) = _newBranch(level, header);
         _setNode(level, branch, node);
-        _setBound(level, branch, _bound(level, orders, cursor, isBuy));
+        level.branches[branch].sums = _add(_sums(level, orders, cursor), sums);
         _setParent(level, orders, cursor, branch);
         if (_field(node, PARENT) == 0) header = _set(header, ROOT, branch);
         else _replaceChild(level, _field(node, PARENT), cursor, branch);
-        _improve(level, branch, _limit(orders, id, isBuy), isBuy);
         return (header, branch);
     }
 
-    /// @dev Adding an order can only improve the bounds above it, up to the first that is already at least as good.
-    ///      The new branch starts from its other child's.
-    function _improve(AsyncFiller.PriceLevel storage level, uint32 cursor, uint256 limit, bool isBuy) private {
-        while (cursor != 0) {
-            uint256 old = _branchBound(level, cursor);
-            if (_best(old, limit, isBuy) == old) return;
-            _setBound(level, cursor, limit);
-            cursor = _field(_node(level, cursor), PARENT);
-        }
-    }
-
-    /// @dev Where a leaf of `rank` goes: above `cursor`, in a branch whose node word (parent included) is `node`.
+    /// @dev Where a leaf of `key` goes: above `cursor`, in a branch whose node word (parent included) is `node`. Counts
+    ///      `sums` in on the way down.
     function _locate(
         AsyncFiller.PriceLevel storage level,
         mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
         uint32 root,
         uint32 ref,
-        uint128 rank
-    ) private view returns (uint32 cursor, uint256 node) {
+        uint256 key,
+        uint256 sums
+    ) private returns (uint32 cursor, uint256 node) {
         cursor = root;
         while (cursor & LEAF == 0) {
-            cursor = _child(_node(level, cursor), rank);
+            cursor = _child(_node(level, cursor), key);
         }
-        // Reverts on an equal rank.
-        uint8 bit = BitMath.mostSignificantBit(rank ^ _rank(_queueWord(orders, level.orderIds[cursor ^ LEAF])));
+        // Reverts on an equal key.
+        uint8 bit = BitMath.mostSignificantBit(key ^ _key(orders, level.orderIds[cursor ^ LEAF]));
 
         uint32 parent;
         cursor = root;
         while (cursor & LEAF == 0) {
             node = _node(level, cursor);
             if (uint8(node >> BIT) < bit) break;
+            Branch storage branch = level.branches[cursor];
+            branch.sums = _add(branch.sums, sums);
             parent = cursor;
-            cursor = _child(node, rank);
+            cursor = _child(node, key);
         }
-        bool right = (rank >> bit) & 1 != 0;
+        bool right = (key >> bit) & 1 != 0;
         node = uint256(parent) | uint256(right ? cursor : ref) << LEFT | uint256(right ? ref : cursor) << RIGHT
             | uint256(bit) << BIT;
+    }
+
+    /// @dev Replace `from` by `to` in the sums from `cursor` to the root.
+    function _recount(AsyncFiller.PriceLevel storage level, uint32 cursor, uint256 from, uint256 to) private {
+        while (cursor != 0) {
+            if (cursor == DETACHED) revert OrderNotQueued();
+            Branch storage branch = level.branches[cursor];
+            uint256 sums = branch.sums;
+            // Each field is at least `from`'s, and a partial fill only shrinks it, so nothing carries across fields.
+            if (sums != UNKNOWN) branch.sums = sums - from + to;
+            cursor = _field(_node(level, cursor), PARENT);
+        }
     }
 
     function _newBranch(AsyncFiller.PriceLevel storage level, uint256 header)
@@ -205,27 +359,6 @@ library EligiblePrice {
         if (branch != 0) return (_set(header, FREE_BRANCH, _field(_node(level, branch), PARENT)), branch);
         branch = _nextId(header, NEXT_BRANCH);
         return (_set(header, NEXT_BRANCH, branch), branch);
-    }
-
-    /// @dev Recompute bounds from `cursor` to the root. Only one subtree changed: once a bound is unchanged, every
-    ///      ancestor sees the same pair of children as before.
-    function _repair(
-        AsyncFiller.PriceLevel storage level,
-        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
-        uint32 cursor,
-        bool isBuy
-    ) private {
-        while (cursor != 0) {
-            uint256 node = _node(level, cursor);
-            uint256 next = _best(
-                _bound(level, orders, _field(node, LEFT), isBuy),
-                _bound(level, orders, _field(node, RIGHT), isBuy),
-                isBuy
-            );
-            if (_branchBound(level, cursor) == next) break;
-            _setBound(level, cursor, next);
-            cursor = _field(node, PARENT);
-        }
     }
 
     /// @dev Point branch `parent` at `newChild` where it pointed at `oldChild`.
@@ -257,76 +390,109 @@ library EligiblePrice {
 
     /* ------------------------------------------------------------ reads */
 
-    /// @notice The order with the highest rank among those crossing `limit` (zero if none), in at most 128 branches.
-    /// @dev Right children have greater ranks. No backtracking or linear scan.
-    function best(
+    /// @notice Whether `id`, an order recorded at this level, is still in its queue rather than filled by a sweep.
+    function isQueued(
         AsyncFiller.PriceLevel storage level,
         mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
-        Ratio memory limit,
-        bool isBuy
-    ) internal view returns (bytes32 id) {
-        uint32 cursor = _field(_header(level), ROOT);
-        uint256 limitWord = uint256(limit.denominator) << 128 | limit.numerator;
-        if (cursor == 0 || !_eligible(_bound(level, orders, cursor, isBuy), limitWord, isBuy)) return 0;
-        while (cursor & LEAF == 0) {
-            uint256 node = _node(level, cursor);
-            cursor = _field(node, RIGHT);
-            if (!_eligible(_bound(level, orders, cursor, isBuy), limitWord, isBuy)) cursor = _field(node, LEFT);
+        bytes32 id
+    ) internal view returns (bool) {
+        uint256 order = _queueWord(orders, id);
+        if (uint40(order >> ORDER_EPOCH) != uint40(_header(level) >> EPOCH)) return false;
+        uint32 cursor = _field(order, ORDER_PARENT);
+        while (cursor != 0) {
+            if (cursor == DETACHED) return false;
+            cursor = _field(_node(level, cursor), PARENT);
         }
-        return level.orderIds[cursor ^ LEAF];
+        return true;
     }
 
-    /// @notice The order with the highest or lowest rank, zero when the level is empty.
-    function extreme(AsyncFiller.PriceLevel storage level, bool highest) internal view returns (bytes32 id) {
+    /// @notice The order to match first or last, zero when the level is empty.
+    function extreme(AsyncFiller.PriceLevel storage level, bool first) internal view returns (bytes32 id) {
         uint32 cursor = _field(_header(level), ROOT);
         if (cursor == 0) return 0;
         while (cursor & LEAF == 0) {
-            cursor = _field(_node(level, cursor), highest ? RIGHT : LEFT);
+            cursor = _field(_node(level, cursor), first ? RIGHT : LEFT);
         }
         return level.orderIds[cursor ^ LEAF];
     }
 
-    /// @notice The most permissive exact limit in the level, zero when it is empty.
+    /// @notice The most permissive exact limit in the level (its first order's), zero when it is empty.
     function mostPermissive(
         AsyncFiller.PriceLevel storage level,
         mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
         bool isBuy
     ) internal view returns (Ratio memory) {
-        uint32 root = _field(_header(level), ROOT);
-        if (root == 0) return Ratio(0, 0);
-        uint256 bound = _bound(level, orders, root, isBuy);
-        return Ratio(uint128(bound), uint128(bound >> 128));
+        bytes32 id = extreme(level, true);
+        if (id == 0) return Ratio(0, 0);
+        uint256 amounts = _amounts(orders, id);
+        // Numeraire per asset: a buy's input over its output, a sell's the other way round.
+        return
+            isBuy ? Ratio(uint128(amounts), uint128(amounts >> 128)) : Ratio(uint128(amounts >> 128), uint128(amounts));
+    }
+
+    /* ------------------------------------------------------------ keys */
+
+    /// @dev Place in the matching order, greater first: the exact limit, then the rank.
+    function _key(mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders, bytes32 id)
+        private
+        view
+        returns (uint256)
+    {
+        return uint256(_price(_amounts(orders, id))) << 128 | _rank(_queueWord(orders, id));
+    }
+
+    /// @dev What an order gives per unit it asks, amountIn / amountOutMin, as a float: 8 bits of exponent, 120 of
+    ///      mantissa. More is better for the taker on either side of the book. It is monotone in the exact ratio, and
+    ///      equal ratios give equal results. Different ratios can only tie when they are within 2^-120 of each other.
+    ///      Then bid and age decide between them, and each still settles at its own exact limit.
+    function _price(uint256 amounts) internal pure returns (uint128) {
+        unchecked {
+            uint256 give = uint128(amounts);
+            uint256 ask = amounts >> 128;
+            if (ask == 0) return type(uint128).max;
+            if (give == 0) return 0;
+            uint256 shift = BitMath.mostSignificantBit(give); // 0..127
+            uint256 quotient = (give << (255 - shift)) / ask; // at least 2^127
+            uint256 top = BitMath.mostSignificantBit(quotient);
+            return uint128((top + shift - 127) << 120 | (quotient >> (top - 120)) & ((1 << 120) - 1));
+        }
+    }
+
+    /* ------------------------------------------------------------ sums */
+
+    /// @dev One order's amounts word (128 bits each) as sums.
+    function _pack(uint256 amounts) private pure returns (uint256) {
+        uint256 low = uint128(amounts);
+        uint256 high = amounts >> 128;
+        return low > FIELD || high > FIELD ? UNKNOWN : low | high << OUT | 1 << COUNT;
+    }
+
+    function _add(uint256 a, uint256 b) private pure returns (uint256) {
+        if (a == UNKNOWN || b == UNKNOWN) return UNKNOWN;
+        if ((a & FIELD) + (b & FIELD) > FIELD || (a >> OUT & FIELD) + (b >> OUT & FIELD) > FIELD) return UNKNOWN;
+        return a + b;
+    }
+
+    function _affordable(uint256 sums, uint256 budget) private pure returns (bool) {
+        return sums != UNKNOWN && (sums >> OUT & FIELD) <= budget;
+    }
+
+    function _swept(uint256 sums, bytes32 next) private pure returns (Swept memory) {
+        return Swept(sums & FIELD, sums >> OUT & FIELD, uint32(sums >> COUNT), next);
+    }
+
+    function _sums(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        uint32 ref
+    ) private view returns (uint256) {
+        return ref & LEAF != 0 ? _pack(_amounts(orders, level.orderIds[ref ^ LEAF])) : level.branches[ref].sums;
     }
 
     /* ------------------------------------------------------------ packed words */
 
-    /// @dev `Ratio` word of a child: numerator in the low 128 bits, denominator in the high.
-    function _bound(
-        AsyncFiller.PriceLevel storage level,
-        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
-        uint32 ref,
-        bool isBuy
-    ) private view returns (uint256 word) {
-        return ref & LEAF != 0 ? _limit(orders, level.orderIds[ref ^ LEAF], isBuy) : _branchBound(level, ref);
-    }
-
-    function _branchBound(AsyncFiller.PriceLevel storage level, uint32 id) private view returns (uint256 word) {
-        Branch storage branch = level.branches[id];
-        assembly ("memory-safe") {
-            word := sload(add(branch.slot, 1))
-        }
-    }
-
-    function _setBound(AsyncFiller.PriceLevel storage level, uint32 id, uint256 word) private {
-        Branch storage branch = level.branches[id];
-        assembly ("memory-safe") {
-            sstore(add(branch.slot, 1), word)
-        }
-    }
-
-    /// @dev An order's exact limit, numeraire per asset. `OrderInfo` slot 1 is amountIn (low) | amountOutMin (high):
-    ///      a buy's ratio as it is, a sell's inverted.
-    function _limit(mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders, bytes32 id, bool isBuy)
+    /// @dev `OrderInfo` slot 1: amountIn (low) | amountOutMin (high).
+    function _amounts(mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders, bytes32 id)
         private
         view
         returns (uint256 word)
@@ -335,24 +501,6 @@ library EligiblePrice {
         assembly ("memory-safe") {
             word := sload(add(order.slot, 1))
         }
-        if (!isBuy) word = word >> 128 | word << 128;
-    }
-
-    /// @dev `le` on ratio words.
-    function _le(uint256 a, uint256 b) private pure returns (bool result) {
-        assembly ("memory-safe") {
-            let mask := 0xffffffffffffffffffffffffffffffff
-            result := iszero(gt(mul(and(a, mask), shr(128, b)), mul(and(b, mask), shr(128, a))))
-        }
-    }
-
-    /// @dev The more permissive limit, `a` on a tie.
-    function _best(uint256 a, uint256 b, bool isBuy) private pure returns (uint256) {
-        return (isBuy ? _le(b, a) : _le(a, b)) ? a : b;
-    }
-
-    function _eligible(uint256 bound, uint256 limit, bool isBuy) private pure returns (bool) {
-        return isBuy ? _le(limit, bound) : _le(bound, limit);
     }
 
     /// @dev The queue rank from `OrderInfo` slot 2: the bid, then the complement of the sequence.
@@ -360,9 +508,9 @@ library EligiblePrice {
         return uint128(order) ^ type(uint64).max;
     }
 
-    /// @dev The child of a branch on `rank`'s side.
-    function _child(uint256 node, uint128 rank) private pure returns (uint32) {
-        return (rank >> uint8(node >> BIT)) & 1 != 0 ? _field(node, RIGHT) : _field(node, LEFT);
+    /// @dev The child of a branch on `key`'s side.
+    function _child(uint256 node, uint256 key) private pure returns (uint32) {
+        return (key >> uint8(node >> BIT)) & 1 != 0 ? _field(node, RIGHT) : _field(node, LEFT);
     }
 
     function _field(uint256 word, uint256 shift) private pure returns (uint32) {

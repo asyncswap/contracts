@@ -5,6 +5,7 @@ import {SetupHook} from "./SetupHook.t.sol";
 import {AsyncSwap} from "@async-swap/AsyncSwap.sol";
 import {AsyncOrder} from "@async-swap/types/AsyncOrder.sol";
 import {TickPrice} from "@async-swap/libraries/TickPrice.sol";
+import {LevelSweep} from "@async-swap/libraries/LevelSweep.sol";
 import {Vm} from "forge-std/Vm.sol";
 
 /// @notice Slow specification: scan all orders, compare rational limits, and settle at maker price.
@@ -36,6 +37,11 @@ contract MatchingReferenceTest is SetupHook {
     uint256 internal dustClosures;
     uint256 internal reprices;
     uint256 internal matches;
+    uint256 internal sweeps;
+    uint256 internal partialSweeps;
+    uint256 internal sweptOrders;
+    uint256 internal expectedSweeps;
+    bytes32[] internal allIds;
     bytes32 constant MATCH = keccak256("AsyncOrdersMatched(bytes32,bytes32,bytes32,uint256,uint256)");
 
     function _ceil(uint256 n, uint256 d) internal pure returns (uint256) {
@@ -93,8 +99,55 @@ contract MatchingReferenceTest is SetupHook {
         }
     }
 
-    function _clearModel(uint8 bound) internal {
+    /// @dev The sweep rule, one order at a time: at the best opposite tick, if it is strictly better than the sweeper's,
+    ///      keep taking the best order while the sweeper can pay its whole minimum. Two or more make a sweep, and each
+    ///      fills at its own limit.
+    function _sweepModel(uint256 taker, uint256 best) internal returns (bool) {
+        RefOrder storage t = refs[taker];
+        uint128 tick = _tick(refs[best]);
+        if (t.order.zeroForOne ? _tick(t) >= tick : _tick(t) <= tick) return false;
+        uint256[] memory picks = new uint256[](refs.length);
+        uint256[] memory inputs = new uint256[](refs.length);
+        (uint256 count, uint256 gives, uint256 owed) = (0, 0, 0);
+        while (best != type(uint256).max) {
+            RefOrder storage r = refs[best];
+            if (_tick(r) != tick || owed + r.minimum > t.input) break;
+            (picks[count], inputs[count]) = (best, r.input);
+            ++count;
+            gives += r.input;
+            owed += r.minimum;
+            r.input = 0; // out of the book for the next pick
+            best = _best(t.order.zeroForOne);
+        }
+        if (count < 2) {
+            if (count == 1) refs[picks[0]].input = inputs[0];
+            return false;
+        }
+        address vault = address(hook.feeVault());
+        for (uint256 i; i < count; ++i) {
+            RefOrder storage r = refs[picks[i]];
+            uint256 fee = _ceil(r.minimum, 5000);
+            mapping(address => uint256) storage paid = r.order.zeroForOne ? quoteClaims : assetClaims;
+            paid[r.order.owner] += r.minimum - fee;
+            paid[vault] += fee;
+            quoteClaims[vault] += r.fee;
+            (r.minimum, r.fee, r.sequence) = (0, 0, 0);
+        }
+        if (best != type(uint256).max && _tick(refs[best]) == tick) ++partialSweeps;
+        mapping(address => uint256) storage got = t.order.zeroForOne ? quoteClaims : assetClaims;
+        got[t.order.owner] += gives - _ceil(gives, 5000);
+        got[vault] += _ceil(gives, 5000);
+        _reduce(taker, owed);
+        ++sweeps;
+        ++expectedSweeps;
+        sweptOrders += count;
+        return true;
+    }
+
+    /// @param sweeper The order that may sweep: the one just submitted, or none.
+    function _clearModel(uint8 bound, uint256 sweeper) internal {
         delete expected;
+        expectedSweeps = 0;
         for (uint256 i; i < bound; ++i) {
             uint256 bi = _best(true);
             uint256 ai = _best(false);
@@ -102,6 +155,8 @@ contract MatchingReferenceTest is SetupHook {
             RefOrder storage b = refs[bi];
             RefOrder storage a = refs[ai];
             if (b.input * a.input < a.minimum * b.minimum) break;
+            if (bi == sweeper && _sweepModel(bi, ai)) continue;
+            if (ai == sweeper && _sweepModel(ai, bi)) continue;
             // Spend as much of the older maker's input as the other side can afford.
             bool makerBuy = b.created < a.created;
             RefOrder storage maker = makerBuy ? b : a;
@@ -129,7 +184,9 @@ contract MatchingReferenceTest is SetupHook {
 
     function _events(Vm.Log[] memory logs) internal view {
         uint256 n;
+        uint256 swept;
         for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(hook) && logs[i].topics[0] == LevelSweep.LevelFilled.selector) ++swept;
             if (logs[i].emitter != address(hook) || logs[i].topics.length != 4 || logs[i].topics[0] != MATCH) continue;
             assertLt(n, expected.length, "unexpected match");
             Fill storage f = expected[n++];
@@ -140,6 +197,7 @@ contract MatchingReferenceTest is SetupHook {
             assertEq(quote, f.quote, "quote execution");
         }
         assertEq(n, expected.length, "missing match");
+        assertEq(swept, expectedSweeps, "sweeps");
     }
 
     function _check() internal view {
@@ -187,8 +245,10 @@ contract MatchingReferenceTest is SetupHook {
         o.salt = keccak256(abi.encode(block.timestamp, block.number, address(manager), actor, input, minimum, fee));
         uint64 next = ++sequence;
         refs.push(RefOrder(o, input, minimum, fee, next, next));
-        _clearModel(8);
+        allIds.push(_id(refs[refs.length - 1]));
+        _clearModel(8, refs.length - 1);
         _events(logs);
+        hook.claimSwept(key, allIds);
         _check();
     }
 
@@ -196,7 +256,7 @@ contract MatchingReferenceTest is SetupHook {
         vm.recordLogs();
         router.matchBook(key, n);
         Vm.Log[] memory logs = vm.getRecordedLogs();
-        _clearModel(n);
+        _clearModel(n, type(uint256).max);
         _events(logs);
         _check();
     }

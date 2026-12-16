@@ -5,6 +5,7 @@ import {AsyncFiller} from "./AsyncFiller.sol";
 import {AsyncOrder} from "../types/AsyncOrder.sol";
 import {TickPrice} from "./TickPrice.sol";
 import {AsyncMatching} from "./AsyncMatching.sol";
+import {LevelSweep} from "./LevelSweep.sol";
 import {ClaimTransfers} from "./ClaimTransfers.sol";
 import {CurrencySettler} from "./CurrencySettler.sol";
 import {TickBitmap} from "./TickBitmap.sol";
@@ -91,7 +92,8 @@ library IncomingMatching {
             priorityFee: uint64(order.priorityFee),
             price: AsyncFiller._priceKey(order.isBuy, order.zeroForOne, order.amountIn, order.amountOutMin),
             leaf: 0,
-            parent: 0
+            parent: 0,
+            epoch: 0
         });
         bytes32 slot = STAGE;
         bytes32 poolSlot = POOL;
@@ -189,6 +191,8 @@ library IncomingMatching {
             return (false, 0);
         }
         ClaimTransfers.Batch memory batch;
+        // Only the newest order may sweep: everything resting is older, so each swept maker sets its own price.
+        bool newest = book.nextSequence == incoming.createdSequence;
         while (matched < AsyncMatching.MAX_MATCHES_PER_CALL) {
             bytes32 bid = _best(self, book, incoming, id, true);
             bytes32 ask = _best(self, book, incoming, id, false);
@@ -196,7 +200,10 @@ library IncomingMatching {
             if (!_crosses(self, incoming, id, bid, ask)) break;
             if (bid != id && ask != id) {
                 if (!AsyncMatching._matchPair(self, book, key, bid, ask, batch)) break;
-            } else if (!_match(self, book, key, id, incoming, bid, ask, batch)) {
+            } else if (
+                !(newest && _sweepLevel(self, book, key, id, incoming, batch))
+                    && !_match(self, book, key, id, incoming, bid, ask, batch)
+            ) {
                 break;
             }
             ++matched;
@@ -204,6 +211,25 @@ library IncomingMatching {
         if (incoming.amountIn != 0) _persist(self, book, id, incoming);
         ClaimTransfers.flush(batch, self.poolManager);
         return (true, matched);
+    }
+
+    /// @dev `AsyncMatching._sweepLevel` for an arrival that is still in memory.
+    function _sweepLevel(
+        AsyncFiller.State storage self,
+        AsyncFiller.Book storage book,
+        PoolKey calldata key,
+        bytes32 id,
+        AsyncFiller.OrderInfo memory incoming,
+        ClaimTransfers.Batch memory batch
+    ) private returns (bool) {
+        EligiblePrice.Swept memory swept = LevelSweep.take(self, book, key.toId(), id, incoming);
+        if (swept.amountIn == 0) return false;
+        AsyncMatching._creditSweep(self, key, id, incoming, swept, batch);
+        uint256 refund = _reduce(self, book, key, id, incoming, swept.amountOutMin, batch);
+        ClaimTransfers.credit(
+            batch, self.poolManager, incoming.zeroForOne ? key.currency0 : key.currency1, incoming.owner, refund
+        );
+        return true;
     }
 
     function _load(bytes32 id, address owner) private returns (AsyncFiller.OrderInfo memory incoming) {

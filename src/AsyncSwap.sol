@@ -3,6 +3,7 @@ pragma solidity 0.8.26;
 
 import {TokenTransfers} from "./libraries/TokenTransfers.sol";
 import {AsyncFiller} from "@async-swap/libraries/AsyncFiller.sol";
+import {LevelSweep} from "@async-swap/libraries/LevelSweep.sol";
 import {IncomingMatching} from "@async-swap/libraries/IncomingMatching.sol";
 import {AsyncMatching} from "@async-swap/libraries/AsyncMatching.sol";
 import {MultiAsset} from "@async-swap/libraries/MultiAsset.sol";
@@ -298,22 +299,33 @@ contract AsyncSwap is BaseHook, EIP712 {
 
     /// @notice Read an order's currently-open input amount. Returns 0 if the order does not exist.
     function asyncOrder(PoolId poolId, bytes32 orderId) external view returns (uint256 amountIn) {
-        return asyncOrders[poolId].orders[orderId].amountIn;
+        (amountIn,) = asyncOrderInfo(poolId, orderId);
+    }
+
+    /// @dev The three storage words of the order's record (`AsyncFiller.OrderInfo`), or zeros once it is closed. A swept
+    ///      order is closed: its record is only the maker's receipt for `claimSwept`.
+    function _liveOrder(PoolId poolId, bytes32 orderId)
+        private
+        view
+        returns (uint256 terms, uint256 amounts, uint256 queue)
+    {
+        return LevelSweep.liveOrder(asyncOrders[poolId], priceBooks[poolId], orderId);
     }
 
     /// @notice Read both legs of an open order. Returns (0, 0) if the order does not exist.
     function asyncOrderInfo(PoolId poolId, bytes32 orderId)
-        external
+        public
         view
         returns (uint256 amountIn, uint256 amountOutMin)
     {
-        AsyncFiller.OrderInfo storage info = asyncOrders[poolId].orders[orderId];
-        return (info.amountIn, info.amountOutMin);
+        (, uint256 amounts,) = _liveOrder(poolId, orderId);
+        return (uint128(amounts), amounts >> 128);
     }
 
     /// @notice The priority bid an order escrowed when it was created.
     function asyncOrderPriorityFee(PoolId poolId, bytes32 orderId) external view returns (uint256) {
-        return asyncOrders[poolId].orders[orderId].priorityFee;
+        (,, uint256 queue) = _liveOrder(poolId, orderId);
+        return uint64(queue >> 64);
     }
 
     /// @notice The least asset amount an order on this pool may trade (0 if not initialized).
@@ -356,18 +368,24 @@ contract AsyncSwap is BaseHook, EIP712 {
             uint64 priorityFee
         )
     {
-        AsyncFiller.OrderInfo storage info = asyncOrders[poolId].orders[orderId];
-        return (info.owner, info.amountIn, info.amountOutMin, info.price, info.isBuy, info.sequence, info.priorityFee);
+        (uint256 terms, uint256 amounts, uint256 queue) = _liveOrder(poolId, orderId);
+        maker = address(uint160(terms));
+        (amountIn, amountOutMin) = (uint128(amounts), amounts >> 128);
+        priceKey = uint24(queue >> 128);
+        isBuy = uint8(terms >> 240) != 0;
+        (sequence, priorityFee) = (uint64(queue), uint64(queue >> 64));
     }
 
     /// @notice Immutable incarnation of a live order, used to bind cancellation signatures.
     function orderCreatedSequence(PoolId poolId, bytes32 id) external view returns (uint64) {
-        return asyncOrders[poolId].orders[id].createdSequence;
+        (uint256 terms,,) = _liveOrder(poolId, id);
+        return uint48(terms >> 160);
     }
 
     /// @notice How many times the order has been repriced: a signed `UpdatePrice` commits to it.
     function orderReprices(PoolId poolId, bytes32 id) external view returns (uint32) {
-        return asyncOrders[poolId].orders[id].reprices;
+        (uint256 terms,,) = _liveOrder(poolId, id);
+        return uint32(terms >> 208);
     }
 
     function isExecutor(PoolId poolId, address maker, address executor) external view returns (bool) {
@@ -504,6 +522,13 @@ contract AsyncSwap is BaseHook, EIP712 {
                 && (asyncOrders[poolId].orders[pending].amountIn != 0 || IncomingMatching.pending(poolId))
         ) return 0;
         return AsyncMatching.matchBook(asyncOrders[poolId], priceBooks[poolId], key, maxMatches);
+    }
+
+    /// @notice Pay the makers of orders that a level sweep filled: each gets its minimum output, less the 0.02% trade
+    ///         fee, as PoolManager claims. Anyone may call it, for any makers; ids that are not swept are skipped.
+    function claimSwept(PoolKey calldata key, bytes32[] calldata ids) external {
+        PoolId poolId = key.toId();
+        LevelSweep.claim(asyncOrders[poolId], priceBooks[poolId], key, ids);
     }
 
     /// @notice Maker updates the limit price of an unfilled order. Direct call from the maker —

@@ -227,7 +227,13 @@ contract AdversarialAssumptionsTest is SetupHook {
         ];
     }
 
-    function _assertAccounting() internal view {
+    function _assertAccounting() internal {
+        // Pay out swept makers first: what they are owed is the only other thing the hook holds.
+        for (uint256 i; i < tracked.length; ++i) {
+            bytes32[] memory one = new bytes32[](1);
+            one[0] = _id(tracked[i]);
+            hook.claimSwept(tracked[i].key, one);
+        }
         Currency[4] memory currencies = [currency0, currency1, Currency.wrap(address(alt)), Currency.wrap(address(0))];
         address[10] memory wallets = _wallets();
         for (uint256 c; c < currencies.length; ++c) {

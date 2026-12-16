@@ -45,8 +45,9 @@ Sitemap:
 - [CurrencySettler](/reference/src/libraries/CurrencySettler): Production copy of v4-core's test-only `CurrencySettler`, using safe transfers so tokens that return no data from `transfer` / `transferFrom` (e.g. USDT) settle correctly.
 - [DutchAuction](/reference/src/libraries/DutchAuction): Linked module for Dutch auction orders. The order rests in the book at the maker's minimum output (the floor) the whole time. An auction adds a premium on top that only flash fillers pay: it starts at `startAmountOutMin - floor` and falls in a straight line to zero over `duration` blocks. After that the order is a plain good-till-cancelled order at the floor, with nothing to step and no keeper.
 - [DynamicFeeOrdering](/reference/src/libraries/DynamicFeeOrdering): Linked library called by `AsyncMatching` in the hook's context.
-- [EligiblePrice](/reference/src/libraries/EligiblePrice): The orders of one price level: a radix tree on queue rank (highest bid first, then earliest) whose branches also summarize the most permissive exact limit below them.
+- [EligiblePrice](/reference/src/libraries/EligiblePrice): The orders of one price level: a radix tree in matching order (best exact price first, then highest bid, then earliest) whose branches also hold the sums of everything below them.
 - [IncomingMatching](/reference/src/libraries/IncomingMatching): Fund a crossing arrival, match it in memory, then index only its remainder.
+- [LevelSweep](/reference/src/libraries/LevelSweep): Prototype: fill the best orders at one price level at once, as many as the taker can pay for, at a cost that grows with the depth of the level's tree and not with the number of orders. The sweeper is settled immediately. The makers' proceeds stay in the hook's claims, and each maker's order record is the receipt for them (`claim`).
 - [MultiAsset](/reference/src/libraries/MultiAsset): Linked module for multi-asset trading: pool setup (including pools without the numeraire) and the hook's side of flash fills and of fills paid in ERC-6909 claims. Public library calls use DELEGATECALL, so escrow, books and the transient flash record stay in the hook.
 - [OrderSignatures](/reference/src/libraries/OrderSignatures): EIP-712 types for signed AsyncSwap actions. Every type spells out the maker, both tokens and the amounts so wallets render a readable message instead of opaque calldata.
 - [PriorityFeeUpdates](/reference/src/libraries/PriorityFeeUpdates): Funded priority amendments, linked separately to keep the hook within EIP-170.
@@ -2375,7 +2376,7 @@ match the code on `main`. Each page links to its source file.
 
 # AsyncSwap
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/AsyncSwap.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/AsyncSwap.sol)
 
 **Inherits:** [BaseHook](/reference/src/BaseHook), EIP712
 
@@ -2720,6 +2721,37 @@ function asyncOrder(PoolId poolId, bytes32 orderId) external view returns (uint2
 | ---- | ---- | ----------- |
 | amountIn | `uint256` |  |
 
+<a id="_liveorder-poolid-bytes32" />
+
+### \_liveOrder
+
+<i>
+  The three storage words of the order's record (`AsyncFiller.OrderInfo`), or zeros once it is closed. A swept
+  order is closed: its record is only the maker's receipt for `claimSwept`.
+</i>
+
+```solidity
+function _liveOrder(PoolId poolId, bytes32 orderId)
+        private
+        view
+        returns (uint256 terms, uint256 amounts, uint256 queue);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| poolId | `PoolId` |  |
+| orderId | `bytes32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| terms | `uint256` |  |
+| amounts | `uint256` |  |
+| queue | `uint256` |  |
+
 <a id="asyncorderinfo-poolid-bytes32" />
 
 ### asyncOrderInfo
@@ -2728,7 +2760,7 @@ Read both legs of an open order. Returns (0, 0) if the order does not exist.
 
 ```solidity
 function asyncOrderInfo(PoolId poolId, bytes32 orderId)
-        external
+        public
         view
         returns (uint256 amountIn, uint256 amountOutMin);
 ```
@@ -3153,6 +3185,24 @@ function matchBook(PoolKey calldata key, uint8 maxMatches) external returns (uin
 | Name | Type | Description |
 | ---- | ---- | ----------- |
 | matched | `uint8` |  |
+
+<a id="claimswept-poolkey-bytes32" />
+
+### claimSwept
+
+Pay the makers of orders that a level sweep filled: each gets its minimum output, less the 0.02% trade
+fee, as PoolManager claims. Anyone may call it, for any makers; ids that are not swept are skipped.
+
+```solidity
+function claimSwept(PoolKey calldata key, bytes32[] calldata ids) external;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| key | `PoolKey` |  |
+| ids | `bytes32[]` |  |
 
 <a id="updateprice-asyncorder-uint256" />
 
@@ -3920,7 +3970,7 @@ struct UserParams {
 
 # FeeVault
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/FeeVault.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/FeeVault.sol)
 
 Holds and redeems protocol fee claims, never maker escrow.
 
@@ -4053,7 +4103,7 @@ error ZeroAddress();
 
 # ImmutableState
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/ImmutableState.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/ImmutableState.sol)
 
 **Title:** Immutable State
 
@@ -4105,7 +4155,7 @@ error NotPoolManager();
 
 # MatchingEngine
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/MatchingEngine.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/MatchingEngine.sol)
 
 **Title:** MatchingEngine
 
@@ -4578,7 +4628,7 @@ struct Book {
 
 # NativeClaims
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/NativeClaims.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/NativeClaims.sol)
 
 Redeems the caller's PoolManager native ETH claims to a chosen recipient.
 
@@ -4700,7 +4750,7 @@ error ReentrantRedemption();
 
 # Router
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/Router.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/Router.sol)
 
 **Inherits:** EIP712, Multicall
 
@@ -5477,7 +5527,7 @@ enum ActionType {
 
 # RouterFlashFills
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/RouterFlashFills.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/RouterFlashFills.sol)
 
 **Inherits:** [IAsyncSwapCallback](/reference/src/interfaces/IAsyncSwapCallback)
 
@@ -5953,7 +6003,7 @@ error MevTaxUnpaid(uint256 owed);
 
 # TokenClaims
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/TokenClaims.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/TokenClaims.sol)
 
 Deposits the caller's tokens or ETH as PoolManager currency claims, and redeems the caller's claims.
 
@@ -6123,7 +6173,7 @@ error ReentrantCall();
 
 # BaseHook
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/BaseHook.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/BaseHook.sol)
 
 **Inherits:** IHooks, [ImmutableState](/reference/src/ImmutableState)
 
@@ -6783,7 +6833,7 @@ error HookNotImplemented();
 
 # IFeeOwner
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/FeeVault.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/FeeVault.sol)
 
 ## Functions
 
@@ -6803,7 +6853,7 @@ function owner() external view returns (address);
 
 # IAsyncSwapCallback
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/interfaces/IAsyncSwapCallback.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/interfaces/IAsyncSwapCallback.sol)
 
 **Title:** IAsyncSwapCallback
 
@@ -6920,7 +6970,7 @@ function mevTaxOwed() external view returns (uint256);
 
 # IAsyncSwapFlashFiller
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/interfaces/IAsyncSwapFlashFiller.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/interfaces/IAsyncSwapFlashFiller.sol)
 
 **Title:** IAsyncSwapFlashFiller
 
@@ -6961,7 +7011,7 @@ function asyncSwapFlashFill(AsyncOrder calldata order, uint256 amountIn, uint256
 
 # ISignatureTransfer
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/interfaces/ISignatureTransfer.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/interfaces/ISignatureTransfer.sol)
 
 **Title:** ISignatureTransfer
 
@@ -7054,7 +7104,7 @@ struct SignatureTransferDetails {
 
 # IIncomingLiquidity
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/IncomingMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/IncomingMatching.sol)
 
 <i>
   The hook's existing self-call boundary rolls back a failed LP attempt atomically.
@@ -7080,7 +7130,7 @@ function fillOrderFromPoolLiquidity(AsyncOrder calldata order, bytes32 id, uint1
 
 # AsyncFiller
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/AsyncFiller.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/AsyncFiller.sol)
 
 **Title:** AsyncFiller
 
@@ -7410,7 +7460,7 @@ function level(Book storage book, bool isBuy, uint128 price)
 ### bestAtPrice
 
 ```solidity
-function bestAtPrice(State storage self, Book storage book, bool isBuy, uint128 price)
+function bestAtPrice(State storage, Book storage book, bool isBuy, uint128 price)
         internal
         view
         returns (bytes32 id);
@@ -7420,7 +7470,7 @@ function bestAtPrice(State storage self, Book storage book, bool isBuy, uint128 
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| self | `State` |  |
+| \_ | `State` |  |
 | book | `Book` |  |
 | isBuy | `bool` |  |
 | price | `uint128` |  |
@@ -7733,16 +7783,17 @@ function _remove(State storage self, Book storage book, bytes32 id) internal;
 | book | `Book` |  |
 | id | `bytes32` |  |
 
-<a id="refreshexactprice-state-book-bytes32" />
+<a id="refreshexactprice-state-book-bytes32-uint256" />
 
 ### refreshExactPrice
 
 <i>
-  Refresh even when a partial fill changes neither the price key nor remaining bid.
+  Refresh even when a partial fill changes neither the price key nor remaining bid. `oldAmounts` is the
+  order's slot 1 (amountIn | amountOutMin \<\< 128) before that fill.
 </i>
 
 ```solidity
-function refreshExactPrice(State storage self, Book storage book, bytes32 id) internal;
+function refreshExactPrice(State storage self, Book storage book, bytes32 id, uint256 oldAmounts) internal;
 ```
 
 **Parameters**
@@ -7752,6 +7803,7 @@ function refreshExactPrice(State storage self, Book storage book, bytes32 id) in
 | self | `State` |  |
 | book | `Book` |  |
 | id | `bytes32` |  |
+| oldAmounts | `uint256` |  |
 
 <a id="mostpermissiveatprice-state-book-bool-uint128" />
 
@@ -8030,6 +8082,8 @@ struct OrderInfo {
         /// @dev Position in the price level's queue, written by `EligiblePrice` only.
         uint32 leaf;
         uint32 parent;
+        /// @dev The level's epoch when the order was queued. An older epoch means a sweep emptied the level since.
+        uint40 epoch;
     }
 ```
 
@@ -8049,11 +8103,12 @@ struct OrderInfo {
 | price | `uint24` |  |
 | leaf | `uint32` |  |
 | parent | `uint32` |  |
+| epoch | `uint40` |  |
 
 ### PriceLevel
 
 <i>
-  Orders at one price, highest bid first, then earliest. `EligiblePrice` owns every field.
+  Orders at one price tick, best exact price first, then highest bid, then earliest. `EligiblePrice` owns every field.
 </i>
 
 ```solidity
@@ -8064,6 +8119,8 @@ struct PriceLevel {
         uint32 freeLeaf;
         uint32 nextBranch;
         uint32 freeBranch;
+        /// @dev Times a sweep emptied the level.
+        uint40 epoch;
         mapping(uint32 leaf => bytes32 orderId) orderIds;
         mapping(uint32 branch => EligiblePrice.Branch) branches;
     }
@@ -8079,6 +8136,7 @@ struct PriceLevel {
 | freeLeaf | `uint32` |  |
 | nextBranch | `uint32` |  |
 | freeBranch | `uint32` |  |
+| epoch | `uint40` |  |
 | orderIds | `mapping(uint32 leaf => bytes32 orderId)` |  |
 | branches | `mapping(uint32 branch => EligiblePrice.Branch)` |  |
 
@@ -8188,7 +8246,7 @@ struct Book {
 
 # AsyncMatching
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/AsyncMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/AsyncMatching.sol)
 
 Linked matching module operating on the hook's order and radix-book storage.
 
@@ -8348,6 +8406,139 @@ function matchBook(
 | Name | Type | Description |
 | ---- | ---- | ----------- |
 | matched | `uint8` |  |
+
+<a id="_matchbook-asyncfiller-state-asyncfiller-book-poolkey-uint8" />
+
+### \_matchBook
+
+<i>
+  One sweep counts as one match, since its cost does not grow with the number of orders it fills.
+</i>
+
+```solidity
+function _matchBook(
+        AsyncFiller.State storage self,
+        AsyncFiller.Book storage book,
+        PoolKey calldata key,
+        uint8 maxMatches
+    ) private returns (uint8 matched);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
+| book | `AsyncFiller.Book` |  |
+| key | `PoolKey` |  |
+| maxMatches | `uint8` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| matched | `uint8` |  |
+
+<a id="_matchbest-asyncfiller-state-asyncfiller-book-poolkey-bytes32-bytes32-claimtransfers-batch" />
+
+### \_matchBest
+
+<i>
+  Match the best stored bid and ask. The newer one is the taker, and sweeps if it can.
+</i>
+
+```solidity
+function _matchBest(
+        AsyncFiller.State storage self,
+        AsyncFiller.Book storage book,
+        PoolKey calldata key,
+        bytes32 bidId,
+        bytes32 askId,
+        ClaimTransfers.Batch memory batch
+    ) internal returns (bool);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
+| book | `AsyncFiller.Book` |  |
+| key | `PoolKey` |  |
+| bidId | `bytes32` |  |
+| askId | `bytes32` |  |
+| batch | `ClaimTransfers.Batch` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `bool` |  |
+
+<a id="_sweeplevel-asyncfiller-state-asyncfiller-book-poolkey-bytes32-claimtransfers-batch" />
+
+### \_sweepLevel
+
+<i>
+  Fill from the stored order `id` all the orders it can pay for at the best opposite level, if two or more.
+</i>
+
+```solidity
+function _sweepLevel(
+        AsyncFiller.State storage self,
+        AsyncFiller.Book storage book,
+        PoolKey calldata key,
+        bytes32 id,
+        ClaimTransfers.Batch memory batch
+    ) private returns (bool);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
+| book | `AsyncFiller.Book` |  |
+| key | `PoolKey` |  |
+| id | `bytes32` |  |
+| batch | `ClaimTransfers.Batch` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `bool` |  |
+
+<a id="_creditsweep-asyncfiller-state-poolkey-bytes32-asyncfiller-orderinfo-eligibleprice-swept-claimtransfers-batch" />
+
+### \_creditSweep
+
+<i>
+  The sweeper is paid now; the vault gets its 0.02%. What the sweeper paid, and the swept orders' bids,
+  stay in the hook's claims until the makers are paid.
+</i>
+
+```solidity
+function _creditSweep(
+        AsyncFiller.State storage self,
+        PoolKey calldata key,
+        bytes32 id,
+        AsyncFiller.OrderInfo memory taker,
+        EligiblePrice.Swept memory swept,
+        ClaimTransfers.Batch memory batch
+    ) internal;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
+| key | `PoolKey` |  |
+| id | `bytes32` |  |
+| taker | `AsyncFiller.OrderInfo` |  |
+| swept | `EligiblePrice.Swept` |  |
+| batch | `ClaimTransfers.Batch` |  |
 
 <a id="_bookpair-asyncfiller-state-asyncfiller-book" />
 
@@ -9061,7 +9252,7 @@ struct UpdateParams {
 
 # ClaimTransfers
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/ClaimTransfers.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/ClaimTransfers.sol)
 
 <i>
   At most 16 makers and the FeeVault can each receive two currencies in eight matches.
@@ -9141,7 +9332,7 @@ struct Batch {
 
 # CurrencySettler
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/CurrencySettler.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/CurrencySettler.sol)
 
 **Title:** CurrencySettler
 
@@ -9192,7 +9383,7 @@ function take(Currency currency, IPoolManager manager, address recipient, uint25
 
 # DutchAuction
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/DutchAuction.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/DutchAuction.sol)
 
 **Title:** DutchAuction
 
@@ -9222,19 +9413,23 @@ uint32 internal constant MAX_DURATION = 50_000;
 
 ## Functions
 
-<a id="start-asyncfiller-state-mapping-bytes32-auction-asyncorder-bytes32-uint256-uint32-address" />
+<a id="start-mapping-poolid-asyncfiller-state-mapping-poolid-asyncfiller-book-mapping-bytes32-auction-asyncorder-uint256-uint32-address" />
 
 ### start
 
 Start an auction on a resting order. Maker only. The order's current minimum output is the floor, and
 `startAmountOutMin` (above it) is what a flash filler pays at the start block.
 
+<i>
+  The mappings come whole, so the hook's size-constrained runtime does not look up the pool.
+</i>
+
 ```solidity
 function start(
-        AsyncFiller.State storage self,
+        mapping(PoolId => AsyncFiller.State) storage states,
+        mapping(PoolId => AsyncFiller.Book) storage books,
         mapping(bytes32 => Auction) storage auctions,
         AsyncOrder calldata order,
-        bytes32 id,
         uint256 startAmountOutMin,
         uint32 duration,
         address caller
@@ -9245,24 +9440,81 @@ function start(
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| self | `AsyncFiller.State` |  |
+| states | `mapping(PoolId => AsyncFiller.State)` |  |
+| books | `mapping(PoolId => AsyncFiller.Book)` |  |
 | auctions | `mapping(bytes32 => Auction)` |  |
 | order | `AsyncOrder` |  |
-| id | `bytes32` |  |
 | startAmountOutMin | `uint256` |  |
 | duration | `uint32` |  |
 | caller | `address` |  |
 
-<a id="premium-asyncfiller-state-mapping-bytes32-auction-bytes32" />
+<a id="premium-mapping-poolid-asyncfiller-state-mapping-poolid-asyncfiller-book-mapping-bytes32-auction-asyncorder" />
 
 ### premium
 
 The auction premium a flash filler pays on top of the order's minimum output now. Zero for an order with
-no auction, after the duration, or once the maker repriced or the order was partly matched.
+no auction, after the duration, or once the order closed, was partly matched or was repriced.
 
 ```solidity
-function premium(AsyncFiller.State storage self, mapping(bytes32 => Auction) storage auctions, bytes32 id)
-        public
+function premium(
+        mapping(PoolId => AsyncFiller.State) storage states,
+        mapping(PoolId => AsyncFiller.Book) storage books,
+        mapping(bytes32 => Auction) storage auctions,
+        AsyncOrder calldata order
+    ) public view returns (uint256);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| states | `mapping(PoolId => AsyncFiller.State)` |  |
+| books | `mapping(PoolId => AsyncFiller.Book)` |  |
+| auctions | `mapping(bytes32 => Auction)` |  |
+| order | `AsyncOrder` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint256` |  |
+
+<a id="_isopen-asyncfiller-state-asyncfiller-book-bytes32" />
+
+### \_isOpen
+
+<i>
+  Whether the order is live. A swept one keeps its record, as the maker's receipt, until it is claimed.
+</i>
+
+```solidity
+function _isOpen(AsyncFiller.State storage self, AsyncFiller.Book storage book, bytes32 id)
+        private
+        view
+        returns (bool);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
+| book | `AsyncFiller.Book` |  |
+| id | `bytes32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `bool` |  |
+
+<a id="_premium-asyncfiller-state-mapping-bytes32-auction-bytes32" />
+
+### \_premium
+
+```solidity
+function _premium(AsyncFiller.State storage self, mapping(bytes32 => Auction) storage auctions, bytes32 id)
+        private
         view
         returns (uint256);
 ```
@@ -9286,6 +9538,10 @@ function premium(AsyncFiller.State storage self, mapping(bytes32 => Auction) sto
 ### requireNoPremium
 
 Revert while the order's premium is live, so plain fills cannot skip it.
+
+<i>
+  Does not look for a sweep: filling a swept order reverts either way.
+</i>
 
 ```solidity
 function requireNoPremium(AsyncFiller.State storage self, mapping(bytes32 => Auction) storage auctions, bytes32 id)
@@ -9376,7 +9632,7 @@ struct Auction {
 
 # DynamicFeeOrdering
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/DynamicFeeOrdering.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/DynamicFeeOrdering.sol)
 
 **Title:** Dynamic fee ordering on pool-liquidity fills
 
@@ -9524,22 +9780,48 @@ event PoolPriceObserved(
 
 # EligiblePrice
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/EligiblePrice.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/EligiblePrice.sol)
 
-The orders of one price level: a radix tree on queue rank (highest bid first, then earliest) whose
-branches also summarize the most permissive exact limit below them.
+The orders of one price level: a radix tree in matching order (best exact price first, then highest bid, then
+earliest) whose branches also hold the sums of everything below them.
 
 <i>
-  A buy subtree's bound is its maximum limit; a sell subtree's its minimum. This is an existence certificate,
-  not an approximation of an order's limit.
+  Because the order of the tree is the order of matching, what a taker can afford is always a run of subtrees at the
+  better end. `sweep` cuts those off whole, as Warp's on-chain matching engine does (Poon and Jeffrey, SBC 2023),
+  so it costs the depth of the tree and not the number of orders.
 </i>
 
 A leaf is one slot, `PriceLevel.orderIds[leaf]`. Everything else about it is in the order itself: its rank,
-leaf id and parent share `OrderInfo` slot 2, and its exact limit is slot 1. Branches take two slots: the
-node and the bound. References to a child carry `LEAF` when the child is a leaf; ids start at 1, so a zero
-reference is empty. Released leaf ids are linked through `orderIds`, released branch ids through `parent`.
+leaf id and parent share `OrderInfo` slot 2, and its amounts are slot 1. Branches take two slots: the node and
+the sums. References to a child carry `LEAF` when the child is a leaf; ids start at 1, so a zero reference is
+empty. Released leaf ids are linked through `orderIds`, released branch ids through `parent`.
+
+An order is queued exactly when the level's epoch is still its own and its chain of parents ends at the root. A
+swept subtree ends at `DETACHED` instead; its ids are not reused until the level is swept empty, which starts a
+new epoch.
 
 ## Constants
+
+### UNKNOWN
+
+<i>
+  Sums that outgrew their fields. It stays on a branch until the branch is released. Such a subtree is never taken
+  whole, but its children can be, and pairwise matching does not read sums.
+</i>
+
+```solidity
+uint256 private constant UNKNOWN = type(uint256).max;
+```
+
+### DETACHED
+
+<i>
+  Parent of a swept subtree. Ids stay below `LEAF`.
+</i>
+
+```solidity
+uint32 private constant DETACHED = type(uint32).max;
+```
 
 ### LEAF
 
@@ -9587,6 +9869,12 @@ uint256 private constant NEXT_BRANCH = 128;
 uint256 private constant FREE_BRANCH = 160;
 ```
 
+### EPOCH
+
+```solidity
+uint256 private constant EPOCH = 192;
+```
+
 ### PARENT
 
 ```solidity
@@ -9611,6 +9899,48 @@ uint256 private constant RIGHT = 64;
 uint256 private constant BIT = 96;
 ```
 
+### FIELD
+
+```solidity
+uint256 private constant FIELD = (1 << 100) - 1;
+```
+
+### OUT
+
+```solidity
+uint256 private constant OUT = 100;
+```
+
+### COUNT
+
+```solidity
+uint256 private constant COUNT = 200;
+```
+
+### MAX_COUNT
+
+```solidity
+uint256 private constant MAX_COUNT = (1 << 20) - 1;
+```
+
+### CREATED
+
+```solidity
+uint256 private constant CREATED = 220;
+```
+
+### MAX_CREATED
+
+```solidity
+uint256 private constant MAX_CREATED = (1 << 36) - 1;
+```
+
+### ADDITIVE
+
+```solidity
+uint256 private constant ADDITIVE = (1 << 220) - 1;
+```
+
 ### ORDER_LEAF
 
 ```solidity
@@ -9621,6 +9951,12 @@ uint256 private constant ORDER_LEAF = 152;
 
 ```solidity
 uint256 private constant ORDER_PARENT = 184;
+```
+
+### ORDER_EPOCH
+
+```solidity
+uint256 private constant ORDER_EPOCH = 216;
 ```
 
 ## Functions
@@ -9650,22 +9986,21 @@ function le(Ratio memory a, Ratio memory b) internal pure returns (bool result);
 | ---- | ---- | ----------- |
 | result | `bool` |  |
 
-<a id="insert-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32-bool" />
+<a id="insert-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32" />
 
 ### insert
 
-Queue order `id` under the rank, and with the limit, its record holds.
+Queue order `id` where its record puts it.
 
 <i>
-  Ranks are unique in a book: every (re)entry takes a fresh sequence, or returns under the one it had.
+  Sequences are unique in a book: every (re)entry takes a fresh one, or returns under the one it had.
 </i>
 
 ```solidity
 function insert(
         AsyncFiller.PriceLevel storage level,
         mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
-        bytes32 id,
-        bool isBuy
+        bytes32 id
     ) public;
 ```
 
@@ -9676,20 +10011,38 @@ function insert(
 | level | `AsyncFiller.PriceLevel` |  |
 | orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
 | id | `bytes32` |  |
-| isBuy | `bool` |  |
 
-<a id="remove-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32-bool" />
+<a id="_insert-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32" />
+
+### \_insert
+
+```solidity
+function _insert(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        bytes32 id
+    ) private;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| id | `bytes32` |  |
+
+<a id="remove-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32" />
 
 ### remove
 
-Take order `id` out of the queue.
+Take order `id` out of the queue. Reverts for an order that is not in it, swept orders included.
 
 ```solidity
 function remove(
         AsyncFiller.PriceLevel storage level,
         mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
-        bytes32 id,
-        bool isBuy
+        bytes32 id
     ) public;
 ```
 
@@ -9700,20 +10053,46 @@ function remove(
 | level | `AsyncFiller.PriceLevel` |  |
 | orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
 | id | `bytes32` |  |
-| isBuy | `bool` |  |
 
-<a id="refresh-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32-bool" />
+<a id="_remove-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32-uint256" />
+
+### \_remove
+
+<i>
+  `sums` is what the order was counted as.
+</i>
+
+```solidity
+function _remove(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        bytes32 id,
+        uint256 sums
+    ) private;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| id | `bytes32` |  |
+| sums | `uint256` |  |
+
+<a id="refresh-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32-uint256" />
 
 ### refresh
 
-Update the bounds above a queued order whose amounts changed in place (a partial fill).
+Account for a queued order whose amounts changed in place (a partial fill). `oldAmounts` is its
+`OrderInfo` slot 1 before the change. Rounding can move its exact limit, and then its place.
 
 ```solidity
 function refresh(
         AsyncFiller.PriceLevel storage level,
         mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
         bytes32 id,
-        bool isBuy
+        uint256 oldAmounts
     ) public;
 ```
 
@@ -9724,14 +10103,161 @@ function refresh(
 | level | `AsyncFiller.PriceLevel` |  |
 | orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
 | id | `bytes32` |  |
-| isBuy | `bool` |  |
+| oldAmounts | `uint256` |  |
 
-<a id="_split-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-uint256-bytes32-uint32-bool" />
+<a id="sweep-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-uint256-uint256" />
+
+### sweep
+
+Fill, in matching order, as many whole orders as `budget` pays the minimum output of and that were created
+before `created`, if that is two or more. Otherwise change nothing and return zeros.
+
+<i>
+  The orders' records are not touched, except the link of one that is cut off alone. They stay as the makers'
+  claims to `amountOutMin` each (`LevelSweep.claim`). Both passes follow one path down the tree: at each branch
+  the better child is either cut off, if all of it qualifies, or it is where the path goes on. A bound on
+  creation left by an order that is gone, or has moved within the level, can end a sweep early, never late; the
+  next one goes on from there.
+</i>
+
+```solidity
+function sweep(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        uint256 budget,
+        uint256 created
+    ) public returns (Swept memory swept);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| budget | `uint256` |  |
+| created | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| swept | `Swept` |  |
+
+<a id="_cut-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-uint256-uint256-uint256" />
+
+### \_cut
+
+<i>
+  The second pass of `sweep`, which takes `taken` in all. The last node of the path always stays.
+</i>
+
+```solidity
+function _cut(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        uint256 header,
+        uint256 limit,
+        uint256 taken
+    ) private;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| header | `uint256` |  |
+| limit | `uint256` |  |
+| taken | `uint256` |  |
+
+<a id="_uncount-asyncfiller-pricelevel-uint32-uint256" />
+
+### \_uncount
+
+```solidity
+function _uncount(AsyncFiller.PriceLevel storage level, uint32 id, uint256 sums) private;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| id | `uint32` |  |
+| sums | `uint256` |  |
+
+<a id="_release-asyncfiller-pricelevel-uint256-uint32-uint256" />
+
+### \_release
+
+<i>
+  Put an unreachable branch on the free list. The rest of its record stays: rewriting a nonzero slot on reuse is
+  cheaper than clearing it here and filling it again.
+</i>
+
+```solidity
+function _release(AsyncFiller.PriceLevel storage level, uint256 header, uint32 branch, uint256 node)
+        private
+        returns (uint256);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| header | `uint256` |  |
+| branch | `uint32` |  |
+| node | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint256` |  |
+
+<a id="_link-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-uint256-uint32-uint32" />
+
+### \_link
+
+<i>
+  Make `child` the right child of `anchor`, or the root.
+</i>
+
+```solidity
+function _link(
+        AsyncFiller.PriceLevel storage level,
+        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
+        uint256 header,
+        uint32 anchor,
+        uint32 child
+    ) private returns (uint256);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| header | `uint256` |  |
+| anchor | `uint32` |  |
+| child | `uint32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint256` |  |
+
+<a id="_split-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-uint256-bytes32-uint32" />
 
 ### \_split
 
 <i>
-  Add order `id` as the new leaf `ref` to a nonempty tree: place a branch where its rank leaves the existing
+  Add order `id` as the new leaf `ref` to a nonempty tree: place a branch where its key leaves the existing
   paths. Returns the updated header and the new branch.
 </i>
 
@@ -9741,8 +10267,7 @@ function _split(
         mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
         uint256 header,
         bytes32 id,
-        uint32 ref,
-        bool isBuy
+        uint32 ref
     ) private returns (uint256, uint32 branch);
 ```
 
@@ -9755,7 +10280,6 @@ function _split(
 | header | `uint256` |  |
 | id | `bytes32` |  |
 | ref | `uint32` |  |
-| isBuy | `bool` |  |
 
 **Returns**
 
@@ -9764,34 +10288,13 @@ function _split(
 | \<none> | `uint256` |  |
 | branch | `uint32` |  |
 
-<a id="_improve-asyncfiller-pricelevel-uint32-uint256-bool" />
-
-### \_improve
-
-<i>
-  Adding an order can only improve the bounds above it, up to the first that is already at least as good.
-  The new branch starts from its other child's.
-</i>
-
-```solidity
-function _improve(AsyncFiller.PriceLevel storage level, uint32 cursor, uint256 limit, bool isBuy) private;
-```
-
-**Parameters**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| level | `AsyncFiller.PriceLevel` |  |
-| cursor | `uint32` |  |
-| limit | `uint256` |  |
-| isBuy | `bool` |  |
-
-<a id="_locate-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-uint32-uint32-uint128" />
+<a id="_locate-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-uint32-uint32-uint256-uint256" />
 
 ### \_locate
 
 <i>
-  Where a leaf of `rank` goes: above `cursor`, in a branch whose node word (parent included) is `node`.
+  Where a leaf of `key` goes: above `cursor`, in a branch whose node word (parent included) is `node`. Counts
+  `sums` in on the way down.
 </i>
 
 ```solidity
@@ -9800,8 +10303,9 @@ function _locate(
         mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
         uint32 root,
         uint32 ref,
-        uint128 rank
-    ) private view returns (uint32 cursor, uint256 node);
+        uint256 key,
+        uint256 sums
+    ) private returns (uint32 cursor, uint256 node);
 ```
 
 **Parameters**
@@ -9812,7 +10316,8 @@ function _locate(
 | orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
 | root | `uint32` |  |
 | ref | `uint32` |  |
-| rank | `uint128` |  |
+| key | `uint256` |  |
+| sums | `uint256` |  |
 
 **Returns**
 
@@ -9820,6 +10325,27 @@ function _locate(
 | ---- | ---- | ----------- |
 | cursor | `uint32` |  |
 | node | `uint256` |  |
+
+<a id="_recount-asyncfiller-pricelevel-uint32-uint256-uint256" />
+
+### \_recount
+
+<i>
+  Replace `from` by `to` in the sums from `cursor` to the root. Both leave the latest sequence out.
+</i>
+
+```solidity
+function _recount(AsyncFiller.PriceLevel storage level, uint32 cursor, uint256 from, uint256 to) private;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| level | `AsyncFiller.PriceLevel` |  |
+| cursor | `uint32` |  |
+| from | `uint256` |  |
+| to | `uint256` |  |
 
 <a id="_newbranch-asyncfiller-pricelevel-uint256" />
 
@@ -9845,33 +10371,6 @@ function _newBranch(AsyncFiller.PriceLevel storage level, uint256 header)
 | ---- | ---- | ----------- |
 | \<none> | `uint256` |  |
 | branch | `uint32` |  |
-
-<a id="_repair-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-uint32-bool" />
-
-### \_repair
-
-<i>
-  Recompute bounds from `cursor` to the root. Only one subtree changed: once a bound is unchanged, every
-  ancestor sees the same pair of children as before.
-</i>
-
-```solidity
-function _repair(
-        AsyncFiller.PriceLevel storage level,
-        mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
-        uint32 cursor,
-        bool isBuy
-    ) private;
-```
-
-**Parameters**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| level | `AsyncFiller.PriceLevel` |  |
-| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
-| cursor | `uint32` |  |
-| isBuy | `bool` |  |
 
 <a id="_replacechild-asyncfiller-pricelevel-uint32-uint32-uint32" />
 
@@ -9938,23 +10437,18 @@ function _nextId(uint256 header, uint256 counter) private pure returns (uint32 i
 | ---- | ---- | ----------- |
 | id | `uint32` |  |
 
-<a id="best-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-ratio-bool" />
+<a id="isqueued-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32" />
 
-### best
+### isQueued
 
-The order with the highest rank among those crossing `limit` (zero if none), in at most 128 branches.
-
-<i>
-  Right children have greater ranks. No backtracking or linear scan.
-</i>
+Whether `id`, an order recorded at this level, is still in its queue rather than filled by a sweep.
 
 ```solidity
-function best(
+function isQueued(
         AsyncFiller.PriceLevel storage level,
         mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
-        Ratio memory limit,
-        bool isBuy
-    ) internal view returns (bytes32 id);
+        bytes32 id
+    ) internal view returns (bool);
 ```
 
 **Parameters**
@@ -9963,23 +10457,22 @@ function best(
 | ---- | ---- | ----------- |
 | level | `AsyncFiller.PriceLevel` |  |
 | orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
-| limit | `Ratio` |  |
-| isBuy | `bool` |  |
+| id | `bytes32` |  |
 
 **Returns**
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| id | `bytes32` |  |
+| \<none> | `bool` |  |
 
 <a id="extreme-asyncfiller-pricelevel-bool" />
 
 ### extreme
 
-The order with the highest or lowest rank, zero when the level is empty.
+The order to match first or last, zero when the level is empty.
 
 ```solidity
-function extreme(AsyncFiller.PriceLevel storage level, bool highest) internal view returns (bytes32 id);
+function extreme(AsyncFiller.PriceLevel storage level, bool first) internal view returns (bytes32 id);
 ```
 
 **Parameters**
@@ -9987,7 +10480,7 @@ function extreme(AsyncFiller.PriceLevel storage level, bool highest) internal vi
 | Name | Type | Description |
 | ---- | ---- | ----------- |
 | level | `AsyncFiller.PriceLevel` |  |
-| highest | `bool` |  |
+| first | `bool` |  |
 
 **Returns**
 
@@ -9999,7 +10492,7 @@ function extreme(AsyncFiller.PriceLevel storage level, bool highest) internal vi
 
 ### mostPermissive
 
-The most permissive exact limit in the level, zero when it is empty.
+The most permissive exact limit in the level (its first order's), zero when it is empty.
 
 ```solidity
 function mostPermissive(
@@ -10023,21 +10516,210 @@ function mostPermissive(
 | ---- | ---- | ----------- |
 | \<none> | `Ratio` |  |
 
-<a id="_bound-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-uint32-bool" />
+<a id="_key-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32" />
 
-### \_bound
+### \_key
 
 <i>
-  `Ratio` word of a child: numerator in the low 128 bits, denominator in the high.
+  Place in the matching order, greater first: the exact limit, then the rank.
 </i>
 
 ```solidity
-function _bound(
+function _key(mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders, bytes32 id)
+        private
+        view
+        returns (uint256);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| id | `bytes32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint256` |  |
+
+<a id="_price-uint256" />
+
+### \_price
+
+<i>
+  What an order gives per unit it asks, amountIn / amountOutMin, as a float: 8 bits of exponent, 120 of
+  mantissa. More is better for the taker on either side of the book. It is monotone in the exact ratio, and
+  equal ratios give equal results. Different ratios can only tie when they are within 2^-120 of each other.
+  Then bid and age decide between them, and each still settles at its own exact limit.
+</i>
+
+```solidity
+function _price(uint256 amounts) internal pure returns (uint128);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| amounts | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint128` |  |
+
+<a id="_pack-uint256" />
+
+### \_pack
+
+<i>
+  One order's amounts word (128 bits each) as sums, without its sequence.
+</i>
+
+```solidity
+function _pack(uint256 amounts) private pure returns (uint256);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| amounts | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint256` |  |
+
+<a id="_add-uint256-uint256" />
+
+### \_add
+
+```solidity
+function _add(uint256 a, uint256 b) private pure returns (uint256);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| a | `uint256` |  |
+| b | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint256` |  |
+
+<a id="_takeable-uint256-uint256" />
+
+### \_takeable
+
+<i>
+  `limit` is the budget, above the 64-bit sequence that every order must have been created before.
+</i>
+
+```solidity
+function _takeable(uint256 sums, uint256 limit) private pure returns (bool);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| sums | `uint256` |  |
+| limit | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `bool` |  |
+
+<a id="_count-uint256" />
+
+### \_count
+
+```solidity
+function _count(uint256 sums) private pure returns (uint32);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| sums | `uint256` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint32` |  |
+
+<a id="_leafsums-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32" />
+
+### \_leafSums
+
+<i>
+  A queued order as sums.
+</i>
+
+```solidity
+function _leafSums(mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders, bytes32 id)
+        private
+        view
+        returns (uint256 sums);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
+| id | `bytes32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| sums | `uint256` |  |
+
+<a id="_swept-uint256-bytes32" />
+
+### \_swept
+
+```solidity
+function _swept(uint256 sums, bytes32 next) private pure returns (Swept memory);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| sums | `uint256` |  |
+| next | `bytes32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `Swept` |  |
+
+<a id="_sums-asyncfiller-pricelevel-mapping-bytes32-orderid-asyncfiller-orderinfo-uint32" />
+
+### \_sums
+
+```solidity
+function _sums(
         AsyncFiller.PriceLevel storage level,
         mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders,
-        uint32 ref,
-        bool isBuy
-    ) private view returns (uint256 word);
+        uint32 ref
+    ) private view returns (uint256);
 ```
 
 **Parameters**
@@ -10047,62 +10729,23 @@ function _bound(
 | level | `AsyncFiller.PriceLevel` |  |
 | orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
 | ref | `uint32` |  |
-| isBuy | `bool` |  |
 
 **Returns**
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| word | `uint256` |  |
+| \<none> | `uint256` |  |
 
-<a id="_branchbound-asyncfiller-pricelevel-uint32" />
+<a id="_amounts-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32" />
 
-### \_branchBound
-
-```solidity
-function _branchBound(AsyncFiller.PriceLevel storage level, uint32 id) private view returns (uint256 word);
-```
-
-**Parameters**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| level | `AsyncFiller.PriceLevel` |  |
-| id | `uint32` |  |
-
-**Returns**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| word | `uint256` |  |
-
-<a id="_setbound-asyncfiller-pricelevel-uint32-uint256" />
-
-### \_setBound
-
-```solidity
-function _setBound(AsyncFiller.PriceLevel storage level, uint32 id, uint256 word) private;
-```
-
-**Parameters**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| level | `AsyncFiller.PriceLevel` |  |
-| id | `uint32` |  |
-| word | `uint256` |  |
-
-<a id="_limit-mapping-bytes32-orderid-asyncfiller-orderinfo-bytes32-bool" />
-
-### \_limit
+### \_amounts
 
 <i>
-  An order's exact limit, numeraire per asset. `OrderInfo` slot 1 is amountIn (low) | amountOutMin (high):
-  a buy's ratio as it is, a sell's inverted.
+  `OrderInfo` slot 1: amountIn (low) | amountOutMin (high).
 </i>
 
 ```solidity
-function _limit(mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders, bytes32 id, bool isBuy)
+function _amounts(mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders, bytes32 id)
         private
         view
         returns (uint256 word);
@@ -10114,86 +10757,12 @@ function _limit(mapping(bytes32 orderId => AsyncFiller.OrderInfo) storage orders
 | ---- | ---- | ----------- |
 | orders | `mapping(bytes32 orderId => AsyncFiller.OrderInfo)` |  |
 | id | `bytes32` |  |
-| isBuy | `bool` |  |
 
 **Returns**
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
 | word | `uint256` |  |
-
-<a id="_le-uint256-uint256" />
-
-### \_le
-
-<i>
-  `le` on ratio words.
-</i>
-
-```solidity
-function _le(uint256 a, uint256 b) private pure returns (bool result);
-```
-
-**Parameters**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| a | `uint256` |  |
-| b | `uint256` |  |
-
-**Returns**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| result | `bool` |  |
-
-<a id="_best-uint256-uint256-bool" />
-
-### \_best
-
-<i>
-  The more permissive limit, `a` on a tie.
-</i>
-
-```solidity
-function _best(uint256 a, uint256 b, bool isBuy) private pure returns (uint256);
-```
-
-**Parameters**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| a | `uint256` |  |
-| b | `uint256` |  |
-| isBuy | `bool` |  |
-
-**Returns**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| \<none> | `uint256` |  |
-
-<a id="_eligible-uint256-uint256-bool" />
-
-### \_eligible
-
-```solidity
-function _eligible(uint256 bound, uint256 limit, bool isBuy) private pure returns (bool);
-```
-
-**Parameters**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| bound | `uint256` |  |
-| limit | `uint256` |  |
-| isBuy | `bool` |  |
-
-**Returns**
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| \<none> | `bool` |  |
 
 <a id="_rank-uint256" />
 
@@ -10219,16 +10788,16 @@ function _rank(uint256 order) internal pure returns (uint128);
 | ---- | ---- | ----------- |
 | \<none> | `uint128` |  |
 
-<a id="_child-uint256-uint128" />
+<a id="_child-uint256-uint256" />
 
 ### \_child
 
 <i>
-  The child of a branch on `rank`'s side.
+  The child of a branch on `key`'s side.
 </i>
 
 ```solidity
-function _child(uint256 node, uint128 rank) private pure returns (uint32);
+function _child(uint256 node, uint256 key) private pure returns (uint32);
 ```
 
 **Parameters**
@@ -10236,7 +10805,7 @@ function _child(uint256 node, uint128 rank) private pure returns (uint32);
 | Name | Type | Description |
 | ---- | ---- | ----------- |
 | node | `uint256` |  |
-| rank | `uint128` |  |
+| key | `uint256` |  |
 
 **Returns**
 
@@ -10440,7 +11009,9 @@ struct Branch {
         uint32 left;
         uint32 right;
         uint8 bit;
-        Ratio bound;
+        /// @dev Below this branch: amountIn (low 100 bits), amountOutMin (100), the number of orders (20) and the latest
+        ///      `createdSequence` (36), or `UNKNOWN`. The last is an upper bound: it stays when that order leaves or moves.
+        uint256 sums;
     }
 ```
 
@@ -10452,11 +11023,36 @@ struct Branch {
 | left | `uint32` |  |
 | right | `uint32` |  |
 | bit | `uint8` |  |
-| bound | `Ratio` |  |
+| sums | `uint256` |  |
+
+### Swept
+
+<i>
+  What `sweep` filled. `nextOrderId` is the best order left in the level, zero if none is: the sweep took every
+  order queued ahead of it.
+</i>
+
+```solidity
+struct Swept {
+        uint256 amountIn;
+        uint256 amountOutMin;
+        uint32 orderCount;
+        bytes32 nextOrderId;
+    }
+```
+
+**Properties**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| amountIn | `uint256` |  |
+| amountOutMin | `uint256` |  |
+| orderCount | `uint32` |  |
+| nextOrderId | `bytes32` |  |
 
 # IncomingMatching
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/IncomingMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/IncomingMatching.sol)
 
 Fund a crossing arrival, match it in memory, then index only its remainder.
 
@@ -10673,6 +11269,42 @@ function _matchPending(
 | handled | `bool` |  |
 | matched | `uint8` |  |
 
+<a id="_sweeplevel-asyncfiller-state-asyncfiller-book-poolkey-bytes32-asyncfiller-orderinfo-claimtransfers-batch" />
+
+### \_sweepLevel
+
+<i>
+  `AsyncMatching._sweepLevel` for an arrival that is still in memory.
+</i>
+
+```solidity
+function _sweepLevel(
+        AsyncFiller.State storage self,
+        AsyncFiller.Book storage book,
+        PoolKey calldata key,
+        bytes32 id,
+        AsyncFiller.OrderInfo memory incoming,
+        ClaimTransfers.Batch memory batch
+    ) private returns (bool);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
+| book | `AsyncFiller.Book` |  |
+| key | `PoolKey` |  |
+| id | `bytes32` |  |
+| incoming | `AsyncFiller.OrderInfo` |  |
+| batch | `ClaimTransfers.Batch` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `bool` |  |
+
 <a id="_load-bytes32-address" />
 
 ### \_load
@@ -10846,9 +11478,221 @@ function _reduce(
 | ---- | ---- | ----------- |
 | refund | `uint256` |  |
 
+# LevelSweep
+
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/LevelSweep.sol)
+
+**Title:** LevelSweep
+
+Prototype: fill the best orders at one price level at once, as many as the taker can pay for, at a cost that
+grows with the depth of the level's tree and not with the number of orders. The sweeper is settled
+immediately. The makers' proceeds stay in the hook's claims, and each maker's order record is the receipt
+for them (`claim`).
+
+<i>
+  After Warp's on-chain matching engine (Poon and Jeffrey, SBC 2023); the tree is `EligiblePrice`.
+  Public library calls use DELEGATECALL, so the book and the claims stay in the hook.
+</i>
+
+## Functions
+
+<a id="take-asyncfiller-state-asyncfiller-book-poolid-bytes32-asyncfiller-orderinfo" />
+
+### take
+
+Sweep the best level opposite `taker` if every order in it crosses.
+
+<i>
+  A strictly better key crosses every order in the level (keys are monotone in the exact limit), so no limit
+  inside it is read. Orders on the taker's own tick may not all cross: they are left to pairwise matching.
+  The older order of a pair sets its price, so the sweep takes only orders created before the taker: each of
+  them is the maker and fills at its own limit. The caller settles and reduces the taker.
+</i>
+
+```solidity
+function take(
+        AsyncFiller.State storage self,
+        AsyncFiller.Book storage book,
+        PoolId poolId,
+        bytes32 takerId,
+        AsyncFiller.OrderInfo memory taker
+    ) public returns (EligiblePrice.Swept memory swept);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
+| book | `AsyncFiller.Book` |  |
+| poolId | `PoolId` |  |
+| takerId | `bytes32` |  |
+| taker | `AsyncFiller.OrderInfo` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| swept | `EligiblePrice.Swept` |  |
+
+<a id="isswept-asyncfiller-state-asyncfiller-book-bytes32" />
+
+### isSwept
+
+Whether the order was filled by a sweep and not claimed yet.
+
+```solidity
+function isSwept(AsyncFiller.State storage self, AsyncFiller.Book storage book, bytes32 id)
+        public
+        view
+        returns (bool);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
+| book | `AsyncFiller.Book` |  |
+| id | `bytes32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `bool` |  |
+
+<a id="liveorder-asyncfiller-state-asyncfiller-book-bytes32" />
+
+### liveOrder
+
+The order record's three storage words, or zeros if it is closed, swept orders included.
+
+```solidity
+function liveOrder(AsyncFiller.State storage self, AsyncFiller.Book storage book, bytes32 id)
+        public
+        view
+        returns (uint256 terms, uint256 amounts, uint256 queue);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
+| book | `AsyncFiller.Book` |  |
+| id | `bytes32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| terms | `uint256` |  |
+| amounts | `uint256` |  |
+| queue | `uint256` |  |
+
+<a id="claim-asyncfiller-state-asyncfiller-book-poolkey-bytes32" />
+
+### claim
+
+Pay swept orders their minimum output less the trade fee, always to the maker, settle their bids to the
+vault, and delete them.
+
+<i>
+  Permissionless, so anyone can settle makers in bulk. Skips ids that are live, unknown or already claimed,
+  so one claim cannot make another's batch revert. Claim transfers run no recipient code.
+</i>
+
+```solidity
+function claim(
+        AsyncFiller.State storage self,
+        AsyncFiller.Book storage book,
+        PoolKey calldata key,
+        bytes32[] calldata ids
+    ) public;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
+| book | `AsyncFiller.Book` |  |
+| key | `PoolKey` |  |
+| ids | `bytes32[]` |  |
+
+<a id="_paymaker-asyncfiller-state-poolkey-bytes32" />
+
+### \_payMaker
+
+<i>
+  Delete swept order `id` and pay its maker. Returns what the vault is owed in each currency.
+</i>
+
+```solidity
+function _payMaker(AsyncFiller.State storage self, PoolKey calldata key, bytes32 id)
+        private
+        returns (uint256 fee0, uint256 fee1);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
+| key | `PoolKey` |  |
+| id | `bytes32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| fee0 | `uint256` |  |
+| fee1 | `uint256` |  |
+
+## Events
+
+### LevelFilled
+
+The first `swept.orderCount` orders queued at (`isBuy`, `priceKey`), all those ahead of
+`swept.nextOrderId`, were filled in full at their own limits by `sweeperId`.
+
+```solidity
+event LevelFilled(
+        PoolId indexed poolId, bytes32 indexed sweeperId, bool isBuy, uint128 priceKey, EligiblePrice.Swept swept
+    );
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| poolId | `PoolId` |  |
+| sweeperId | `bytes32` |  |
+| isBuy | `bool` |  |
+| priceKey | `uint128` |  |
+| swept | `EligiblePrice.Swept` |  |
+
+### SweptOrderClaimed
+
+A maker's proceeds from a level sweep were paid out; `amount` is net of the trade fee.
+
+```solidity
+event SweptOrderClaimed(PoolId indexed poolId, bytes32 indexed orderId, address indexed maker, uint256 amount);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| poolId | `PoolId` |  |
+| orderId | `bytes32` |  |
+| maker | `address` |  |
+| amount | `uint256` |  |
+
 # MultiAsset
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/MultiAsset.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/MultiAsset.sol)
 
 **Title:** MultiAsset
 
@@ -11211,7 +12055,7 @@ struct PoolConfig {
 
 # OrderSignatures
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/OrderSignatures.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/OrderSignatures.sol)
 
 **Title:** OrderSignatures
 
@@ -11466,7 +12310,7 @@ function hashCancel(
 
 # PriorityFeeUpdates
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/PriorityFeeUpdates.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/PriorityFeeUpdates.sol)
 
 Funded priority amendments, linked separately to keep the hook within EIP-170.
 
@@ -11521,7 +12365,7 @@ event AsyncOrderPriorityFeeUpdated(
 
 # RadixPriceTree
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/RadixPriceTree.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/RadixPriceTree.sol)
 
 Patricia radix index for uint128 price levels. Inserts and removals
 traverse at most 128 branch bits; each distinct price creates one
@@ -11967,7 +12811,7 @@ struct Tree {
 
 # TickBitmap
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/TickBitmap.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/TickBitmap.sol)
 
 Three-level occupancy bitmap for the bounded tick-key domain.
 
@@ -12101,7 +12945,7 @@ struct Tree {
 
 # TickPrice
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/TickPrice.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/TickPrice.sol)
 
 Book levels on Uniswap v4 ticks: an order sits at the floor tick (spacing 1, 0.01% steps)
 of its exact currency1/currency0 limit. Levels are a fixed relative width at any price and
@@ -12210,7 +13054,7 @@ function floorTick(uint256 num, uint256 den) internal pure returns (int24);
 
 # TokenTransfers
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/TokenTransfers.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/TokenTransfers.sol)
 
 Require full ERC-20 delivery without charging extra to the sender; token-reported success is insufficient.
 
@@ -12379,7 +13223,7 @@ struct Balances {
 
 # AsyncSwapFlashFiller
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/periphery/AsyncSwapFlashFiller.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/periphery/AsyncSwapFlashFiller.sol)
 
 **Inherits:** [IAsyncSwapFlashFiller](/reference/src/interfaces/IAsyncSwapFlashFiller)
 
@@ -12592,7 +13436,7 @@ error NotOwner();
 
 # AsyncOrderLibrary
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/types/AsyncOrder.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/types/AsyncOrder.sol)
 
 **Title:** AsyncOrderLibrary
 
@@ -12661,7 +13505,7 @@ function hashId(bytes32 poolId, address owner, bool zeroForOne, bytes32 salt) in
 
 # AsyncOrder
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/types/AsyncOrder.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/types/AsyncOrder.sol)
 
 Represents an async order for a swap in the Uniswap V4 pool.
 

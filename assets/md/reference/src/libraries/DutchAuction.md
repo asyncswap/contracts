@@ -1,6 +1,6 @@
 # DutchAuction
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/DutchAuction.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/DutchAuction.sol)
 
 **Title:** DutchAuction
 
@@ -30,19 +30,23 @@ uint32 internal constant MAX_DURATION = 50_000;
 
 ## Functions
 
-<a id="start-asyncfiller-state-mapping-bytes32-auction-asyncorder-bytes32-uint256-uint32-address" />
+<a id="start-mapping-poolid-asyncfiller-state-mapping-poolid-asyncfiller-book-mapping-bytes32-auction-asyncorder-uint256-uint32-address" />
 
 ### start
 
 Start an auction on a resting order. Maker only. The order's current minimum output is the floor, and
 `startAmountOutMin` (above it) is what a flash filler pays at the start block.
 
+<i>
+  The mappings come whole, so the hook's size-constrained runtime does not look up the pool.
+</i>
+
 ```solidity
 function start(
-        AsyncFiller.State storage self,
+        mapping(PoolId => AsyncFiller.State) storage states,
+        mapping(PoolId => AsyncFiller.Book) storage books,
         mapping(bytes32 => Auction) storage auctions,
         AsyncOrder calldata order,
-        bytes32 id,
         uint256 startAmountOutMin,
         uint32 duration,
         address caller
@@ -53,24 +57,81 @@ function start(
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| self | `AsyncFiller.State` |  |
+| states | `mapping(PoolId => AsyncFiller.State)` |  |
+| books | `mapping(PoolId => AsyncFiller.Book)` |  |
 | auctions | `mapping(bytes32 => Auction)` |  |
 | order | `AsyncOrder` |  |
-| id | `bytes32` |  |
 | startAmountOutMin | `uint256` |  |
 | duration | `uint32` |  |
 | caller | `address` |  |
 
-<a id="premium-asyncfiller-state-mapping-bytes32-auction-bytes32" />
+<a id="premium-mapping-poolid-asyncfiller-state-mapping-poolid-asyncfiller-book-mapping-bytes32-auction-asyncorder" />
 
 ### premium
 
 The auction premium a flash filler pays on top of the order's minimum output now. Zero for an order with
-no auction, after the duration, or once the maker repriced or the order was partly matched.
+no auction, after the duration, or once the order closed, was partly matched or was repriced.
 
 ```solidity
-function premium(AsyncFiller.State storage self, mapping(bytes32 => Auction) storage auctions, bytes32 id)
-        public
+function premium(
+        mapping(PoolId => AsyncFiller.State) storage states,
+        mapping(PoolId => AsyncFiller.Book) storage books,
+        mapping(bytes32 => Auction) storage auctions,
+        AsyncOrder calldata order
+    ) public view returns (uint256);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| states | `mapping(PoolId => AsyncFiller.State)` |  |
+| books | `mapping(PoolId => AsyncFiller.Book)` |  |
+| auctions | `mapping(bytes32 => Auction)` |  |
+| order | `AsyncOrder` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `uint256` |  |
+
+<a id="_isopen-asyncfiller-state-asyncfiller-book-bytes32" />
+
+### \_isOpen
+
+<i>
+  Whether the order is live. A swept one keeps its record, as the maker's receipt, until it is claimed.
+</i>
+
+```solidity
+function _isOpen(AsyncFiller.State storage self, AsyncFiller.Book storage book, bytes32 id)
+        private
+        view
+        returns (bool);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
+| book | `AsyncFiller.Book` |  |
+| id | `bytes32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `bool` |  |
+
+<a id="_premium-asyncfiller-state-mapping-bytes32-auction-bytes32" />
+
+### \_premium
+
+```solidity
+function _premium(AsyncFiller.State storage self, mapping(bytes32 => Auction) storage auctions, bytes32 id)
+        private
         view
         returns (uint256);
 ```
@@ -94,6 +155,10 @@ function premium(AsyncFiller.State storage self, mapping(bytes32 => Auction) sto
 ### requireNoPremium
 
 Revert while the order's premium is live, so plain fills cannot skip it.
+
+<i>
+  Does not look for a sweep: filling a swept order reverts either way.
+</i>
 
 ```solidity
 function requireNoPremium(AsyncFiller.State storage self, mapping(bytes32 => Auction) storage auctions, bytes32 id)

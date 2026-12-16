@@ -1,6 +1,6 @@
 # AsyncFiller
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/AsyncFiller.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/AsyncFiller.sol)
 
 **Title:** AsyncFiller
 
@@ -330,7 +330,7 @@ function level(Book storage book, bool isBuy, uint128 price)
 ### bestAtPrice
 
 ```solidity
-function bestAtPrice(State storage self, Book storage book, bool isBuy, uint128 price)
+function bestAtPrice(State storage, Book storage book, bool isBuy, uint128 price)
         internal
         view
         returns (bytes32 id);
@@ -340,7 +340,7 @@ function bestAtPrice(State storage self, Book storage book, bool isBuy, uint128 
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| self | `State` |  |
+| \_ | `State` |  |
 | book | `Book` |  |
 | isBuy | `bool` |  |
 | price | `uint128` |  |
@@ -653,16 +653,17 @@ function _remove(State storage self, Book storage book, bytes32 id) internal;
 | book | `Book` |  |
 | id | `bytes32` |  |
 
-<a id="refreshexactprice-state-book-bytes32" />
+<a id="refreshexactprice-state-book-bytes32-uint256" />
 
 ### refreshExactPrice
 
 <i>
-  Refresh even when a partial fill changes neither the price key nor remaining bid.
+  Refresh even when a partial fill changes neither the price key nor remaining bid. `oldAmounts` is the
+  order's slot 1 (amountIn | amountOutMin \<\< 128) before that fill.
 </i>
 
 ```solidity
-function refreshExactPrice(State storage self, Book storage book, bytes32 id) internal;
+function refreshExactPrice(State storage self, Book storage book, bytes32 id, uint256 oldAmounts) internal;
 ```
 
 **Parameters**
@@ -672,6 +673,7 @@ function refreshExactPrice(State storage self, Book storage book, bytes32 id) in
 | self | `State` |  |
 | book | `Book` |  |
 | id | `bytes32` |  |
+| oldAmounts | `uint256` |  |
 
 <a id="mostpermissiveatprice-state-book-bool-uint128" />
 
@@ -950,6 +952,8 @@ struct OrderInfo {
         /// @dev Position in the price level's queue, written by `EligiblePrice` only.
         uint32 leaf;
         uint32 parent;
+        /// @dev The level's epoch when the order was queued. An older epoch means a sweep emptied the level since.
+        uint40 epoch;
     }
 ```
 
@@ -969,11 +973,12 @@ struct OrderInfo {
 | price | `uint24` |  |
 | leaf | `uint32` |  |
 | parent | `uint32` |  |
+| epoch | `uint40` |  |
 
 ### PriceLevel
 
 <i>
-  Orders at one price, highest bid first, then earliest. `EligiblePrice` owns every field.
+  Orders at one price tick, best exact price first, then highest bid, then earliest. `EligiblePrice` owns every field.
 </i>
 
 ```solidity
@@ -984,6 +989,8 @@ struct PriceLevel {
         uint32 freeLeaf;
         uint32 nextBranch;
         uint32 freeBranch;
+        /// @dev Times a sweep emptied the level.
+        uint40 epoch;
         mapping(uint32 leaf => bytes32 orderId) orderIds;
         mapping(uint32 branch => EligiblePrice.Branch) branches;
     }
@@ -999,6 +1006,7 @@ struct PriceLevel {
 | freeLeaf | `uint32` |  |
 | nextBranch | `uint32` |  |
 | freeBranch | `uint32` |  |
+| epoch | `uint40` |  |
 | orderIds | `mapping(uint32 leaf => bytes32 orderId)` |  |
 | branches | `mapping(uint32 branch => EligiblePrice.Branch)` |  |
 

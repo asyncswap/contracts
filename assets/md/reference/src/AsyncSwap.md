@@ -1,6 +1,6 @@
 # AsyncSwap
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/AsyncSwap.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/AsyncSwap.sol)
 
 **Inherits:** [BaseHook](/reference/src/BaseHook), EIP712
 
@@ -345,6 +345,37 @@ function asyncOrder(PoolId poolId, bytes32 orderId) external view returns (uint2
 | ---- | ---- | ----------- |
 | amountIn | `uint256` |  |
 
+<a id="_liveorder-poolid-bytes32" />
+
+### \_liveOrder
+
+<i>
+  The three storage words of the order's record (`AsyncFiller.OrderInfo`), or zeros once it is closed. A swept
+  order is closed: its record is only the maker's receipt for `claimSwept`.
+</i>
+
+```solidity
+function _liveOrder(PoolId poolId, bytes32 orderId)
+        private
+        view
+        returns (uint256 terms, uint256 amounts, uint256 queue);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| poolId | `PoolId` |  |
+| orderId | `bytes32` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| terms | `uint256` |  |
+| amounts | `uint256` |  |
+| queue | `uint256` |  |
+
 <a id="asyncorderinfo-poolid-bytes32" />
 
 ### asyncOrderInfo
@@ -353,7 +384,7 @@ Read both legs of an open order. Returns (0, 0) if the order does not exist.
 
 ```solidity
 function asyncOrderInfo(PoolId poolId, bytes32 orderId)
-        external
+        public
         view
         returns (uint256 amountIn, uint256 amountOutMin);
 ```
@@ -778,6 +809,24 @@ function matchBook(PoolKey calldata key, uint8 maxMatches) external returns (uin
 | Name | Type | Description |
 | ---- | ---- | ----------- |
 | matched | `uint8` |  |
+
+<a id="claimswept-poolkey-bytes32" />
+
+### claimSwept
+
+Pay the makers of orders that a level sweep filled: each gets its minimum output, less the 0.02% trade
+fee, as PoolManager claims. Anyone may call it, for any makers; ids that are not swept are skipped.
+
+```solidity
+function claimSwept(PoolKey calldata key, bytes32[] calldata ids) external;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| key | `PoolKey` |  |
+| ids | `bytes32[]` |  |
 
 <a id="updateprice-asyncorder-uint256" />
 

@@ -1,6 +1,6 @@
 # IncomingMatching
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/IncomingMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/IncomingMatching.sol)
 
 Fund a crossing arrival, match it in memory, then index only its remainder.
 
@@ -216,6 +216,42 @@ function _matchPending(
 | ---- | ---- | ----------- |
 | handled | `bool` |  |
 | matched | `uint8` |  |
+
+<a id="_sweeplevel-asyncfiller-state-asyncfiller-book-poolkey-bytes32-asyncfiller-orderinfo-claimtransfers-batch" />
+
+### \_sweepLevel
+
+<i>
+  `AsyncMatching._sweepLevel` for an arrival that is still in memory.
+</i>
+
+```solidity
+function _sweepLevel(
+        AsyncFiller.State storage self,
+        AsyncFiller.Book storage book,
+        PoolKey calldata key,
+        bytes32 id,
+        AsyncFiller.OrderInfo memory incoming,
+        ClaimTransfers.Batch memory batch
+    ) private returns (bool);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
+| book | `AsyncFiller.Book` |  |
+| key | `PoolKey` |  |
+| id | `bytes32` |  |
+| incoming | `AsyncFiller.OrderInfo` |  |
+| batch | `ClaimTransfers.Batch` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `bool` |  |
 
 <a id="_load-bytes32-address" />
 

@@ -1,6 +1,6 @@
 # AsyncMatching
 
-[Git Source](https://github.com/asyncswap/contracts/blob/2f04c48dffc709a074aabf2681104a115e5648c4/src/libraries/AsyncMatching.sol)
+[Git Source](https://github.com/asyncswap/contracts/blob/5581f64e508057a924dc469fc9fba531dfddbcb9/src/libraries/AsyncMatching.sol)
 
 Linked matching module operating on the hook's order and radix-book storage.
 
@@ -160,6 +160,139 @@ function matchBook(
 | Name | Type | Description |
 | ---- | ---- | ----------- |
 | matched | `uint8` |  |
+
+<a id="_matchbook-asyncfiller-state-asyncfiller-book-poolkey-uint8" />
+
+### \_matchBook
+
+<i>
+  One sweep counts as one match, since its cost does not grow with the number of orders it fills.
+</i>
+
+```solidity
+function _matchBook(
+        AsyncFiller.State storage self,
+        AsyncFiller.Book storage book,
+        PoolKey calldata key,
+        uint8 maxMatches
+    ) private returns (uint8 matched);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
+| book | `AsyncFiller.Book` |  |
+| key | `PoolKey` |  |
+| maxMatches | `uint8` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| matched | `uint8` |  |
+
+<a id="_matchbest-asyncfiller-state-asyncfiller-book-poolkey-bytes32-bytes32-claimtransfers-batch" />
+
+### \_matchBest
+
+<i>
+  Match the best stored bid and ask. The newer one is the taker, and sweeps if it can.
+</i>
+
+```solidity
+function _matchBest(
+        AsyncFiller.State storage self,
+        AsyncFiller.Book storage book,
+        PoolKey calldata key,
+        bytes32 bidId,
+        bytes32 askId,
+        ClaimTransfers.Batch memory batch
+    ) internal returns (bool);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
+| book | `AsyncFiller.Book` |  |
+| key | `PoolKey` |  |
+| bidId | `bytes32` |  |
+| askId | `bytes32` |  |
+| batch | `ClaimTransfers.Batch` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `bool` |  |
+
+<a id="_sweeplevel-asyncfiller-state-asyncfiller-book-poolkey-bytes32-claimtransfers-batch" />
+
+### \_sweepLevel
+
+<i>
+  Fill from the stored order `id` all the orders it can pay for at the best opposite level, if two or more.
+</i>
+
+```solidity
+function _sweepLevel(
+        AsyncFiller.State storage self,
+        AsyncFiller.Book storage book,
+        PoolKey calldata key,
+        bytes32 id,
+        ClaimTransfers.Batch memory batch
+    ) private returns (bool);
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
+| book | `AsyncFiller.Book` |  |
+| key | `PoolKey` |  |
+| id | `bytes32` |  |
+| batch | `ClaimTransfers.Batch` |  |
+
+**Returns**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| \<none> | `bool` |  |
+
+<a id="_creditsweep-asyncfiller-state-poolkey-bytes32-asyncfiller-orderinfo-eligibleprice-swept-claimtransfers-batch" />
+
+### \_creditSweep
+
+<i>
+  The sweeper is paid now; the vault gets its 0.02%. What the sweeper paid, and the swept orders' bids,
+  stay in the hook's claims until the makers are paid.
+</i>
+
+```solidity
+function _creditSweep(
+        AsyncFiller.State storage self,
+        PoolKey calldata key,
+        bytes32 id,
+        AsyncFiller.OrderInfo memory taker,
+        EligiblePrice.Swept memory swept,
+        ClaimTransfers.Batch memory batch
+    ) internal;
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| self | `AsyncFiller.State` |  |
+| key | `PoolKey` |  |
+| id | `bytes32` |  |
+| taker | `AsyncFiller.OrderInfo` |  |
+| swept | `EligiblePrice.Swept` |  |
+| batch | `ClaimTransfers.Batch` |  |
 
 <a id="_bookpair-asyncfiller-state-asyncfiller-book" />
 

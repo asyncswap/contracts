@@ -93,5 +93,8 @@ concolity explore --only Differential
 concolity coverage
 ```
 
-The contract is **unaudited**. `docs/`, `audit/`, `site/`, `deployments/` and `MAINNET_READINESS.md` still describe the
-earlier v2 protocol, which is what the testnets run.
+The contract is **unaudited** and not deployed. The [docs](https://docs.asyncswap.org) are built from [`docs/`](docs) by
+[`site/`](site). The testnets run the earlier v2 protocol: see [deployments](docs/deployments.md).
+
+If the contract is being exploited, see [Whitehat Safe Harbor](docs/safe-harbor.md): where to send rescued funds, and the
+agreement we plan to adopt.

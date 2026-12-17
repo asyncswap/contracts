@@ -4,14 +4,15 @@ dist/
 
 # Written by scripts/sync.mjs on every dev/build run
 src/generated/
-src/pages/protocol/
+src/pages/protocol.md
 src/pages/audit/
+src/pages/security.md
 src/pages/security/
 src/pages/deployments.md
 src/pages/governance.md
 src/pages/trade.md
 src/pages/fill.md
-src/pages/liquidity.md
+src/pages/scripts.md
 src/pages/integrate.md
 src/pages/reference/src/
 public/assets/

@@ -1,79 +1,85 @@
 # Integrate
 
-Add on-chain limit orders to a wallet, app, bot or AI agent. Everything goes through two contracts: the **Router** for actions and the **hook** (`AsyncSwap`) for reads.
+Everything goes through one contract. Its address on each network is in [Deployments](deployments.md).
 
-## 1. Get the addresses
+## Prices
 
-Every chain's hook, Router, PoolManager, stablecoin and hook start block are in one file: [`/deployments.json`](https://docs.asyncswap.org/deployments.json). Human-readable: [Deployments](deployments.md). The per-chain registries in [`deployments/`](../deployments) are the source of truth.
+A price is in quote units per base unit, times 1e30. For a price people read, such as 250 USDC per share:
 
-## 2. Read the book
+```
+price = humanPrice × 10 ^ (30 + quoteDecimals − baseDecimals)
+```
 
-All reads are `view` calls on the hook:
+With 18 decimals for the share and 6 for USDC, $250 is `250 × 10^18`.
 
-| Question | Call |
+A price can have at most **6 significant digits**: 1234.56 is fine and 1234.567 reverts with `InvalidPrice`. Round before you send it. The same number is used for buys and sells.
+
+## Pairs
+
+(stock, USDC) and (USDC, stock) are two separate books. **Always put the token being priced first**, or your orders won't meet anyone else's.
+
+ETH is the zero address, as in Uniswap v4. The zero address always means the chain's own gas token, which on Arc is USDC.
+
+## Read
+
+| Call | Returns |
 | --- | --- |
-| Best order on one side | `bestOrder(poolId, isBuy)` → found, priceKey, orderId, maker |
-| Orders at one price level | `orderBookLevel(poolId, isBuy, priceKey)` → head, tail, count |
-| One order's terms | `orderBookOrder(poolId, orderId)` or `asyncOrderInfo(poolId, orderId)` |
-| Smallest order a pool accepts | `minAssetAmount(poolId)`, `minOrder()` |
-| Can the Router act for a maker? | `isExecutor(poolId, maker, router)` |
+| `best(base, quote, isBuy)` | The best price on that side, and how much waits there. Zeros if it is empty |
+| `depth(base, quote, isBuy, price)` | How much waits at one price |
+| `status(order)` | What is left of an order, and what its owner can claim now |
+| `fees(currency)` | Fees waiting to be collected |
 
-`isBuy` is true for orders that pay the stablecoin to buy the token. `priceKey` is a sortable level key, not a human price.
+Amounts waiting are in what those orders pay: base for sell orders, quote for buy orders.
 
-## 3. Act
+To quote a trade, simulate `fill` with `eth_call`.
 
-| Action | Call | Notes |
-| --- | --- | --- |
-| Allow the Router (once per maker per pool) | `AsyncSwap.setExecutor(poolId, router, true)` | Or signed, below |
-| Place an order | `Router.swap(order, userData)` | Caller must be the maker |
-| Place an order for a maker, gasless | `Router.swapWithSig(order, permit, grant)` | Permit2 signature; not for native input |
-| Reprice | `AsyncSwap.updatePrice(order, newMin)` / `updatePriceWithSig` | Maker or signed |
-| Add to a priority bid | `Router.topUpPriorityFee(order, addedFee)` | Maker only |
-| Cancel | `Router.cancelOrder` / `cancelAndWithdraw` / `cancelWithSig` | Full refund, no fee |
-| Fill | `Router.fillOrder` / `fillOrderWithCallback` | See [Fill and keep](fill.md) |
-| Withdraw claims to the wallet | `Router.withdrawClaims(currencies, amounts)` | Approve the Router for the claims first |
-| Several of the above at once | `Router.multicall(calls)` | Atomic; not payable |
+## Keep the order
 
-Step-by-step call sequences with diagrams: [Contract call sequences](contract-call-sequences.md).
+`claim`, `cancel` and `status` take the whole order, not an id. Save it from the `OrderPlaced` event:
 
-## Signed actions
+```solidity
+struct Order {
+    address owner;
+    Currency base;
+    Currency quote;
+    bool isBuy;
+    uint128 amount; // what was left to wait
+    uint256 price;
+    uint32 index; // its place in the queue at this price
+}
+```
 
-Makers can sign instead of sending transactions, so a relayer pays gas and the wallet shows a readable message.
+Its id is `keccak256(abi.encode(order))`.
 
-| Message | Verified by | EIP-712 domain |
-| --- | --- | --- |
-| Order (Permit2 witness for `swapWithSig`) | Permit2 | Permit2 |
-| `SetExecutor`, `UpdatePrice` | Hook | `AsyncSwap`, version `1` |
-| `CancelOrder` | Router | `AsyncSwap Router`, version `1` |
+## Rebuild the book from events
 
-All three hook and Router messages share one nonce space per maker. A maker revokes an unsent signature with `AsyncSwap.invalidateNonce(nonce)`. Type strings and replay rules: [Signed price changes](repricing-signatures.md) and [`OrderSignatures.sol`](../src/libraries/OrderSignatures.sol).
-
-`swapWithSig` takes an optional signed `SetExecutor` grant, so a maker's first gasless order on a pool needs no separate transaction.
-
-## Events
-
-Index the hook from its start block. The events that rebuild the book:
-
-| Event | Meaning |
+| Event | What to do |
 | --- | --- |
-| `AsyncOrderCreated(poolId, orderId, owner, zeroForOne, amountIn, amountOutMin, salt)` | New order; keep the `salt` |
-| `AsyncOrdersMatched(poolId, sellOrderId, buyOrderId, assetAmount, numeraireAmount)` | Two orders traded |
-| `AsyncOrderFilled(poolId, orderId, filler, amountIn, amountOutMin)` | A filler took an order |
-| `AsyncOrderLiquidityFilled(poolId, orderId, maker, amountIn, amountOut)` | The pool filled an order |
-| `AsyncOrderPriceUpdated(poolId, orderId, oldMin, newMin)` | Repriced |
-| `AsyncOrderPriorityFeeUpdated(poolId, orderId, addedFee, newFee)` | Bid topped up |
-| `AsyncOrderCancelled(poolId, orderId, owner, amountIn)` | Cancelled and refunded |
+| `OrderPlaced(id, owner, order)` | Add the order to the back of the queue at its price |
+| `LevelFilled(base, quote, taker, isBuy, price, amount, paid)` | Take `amount` from the front of that queue, order by order, in `index` order |
+| `OrderCancelled(id, amount)` | Remove the order. `amount` is what was returned |
+| `OrderClaimed(id, proceeds)` | The owner was paid. `proceeds` is before the fee, and only since the last claim |
 
-Fee events (`OrderFeeAccrued`, `PriorityFeeForfeited`, `DynamicFeeCharged`, and the Router's `MevTaxPaid`) show where every fee went. The hook's storage is the source of truth; events let you rebuild it.
+- **There is no event per filled order.** That is why filling thousands costs the same as filling one. Work out each order's share from the queue, or read `status`.
+- **A new order emits its fills first.** An order that trades in full at once never emits `OrderPlaced`.
+- `isBuy` in `LevelFilled` is the side of the orders that were filled, not the taker's.
 
-## For AI agents
+## Through Uniswap
 
-The docs site publishes [`llms.txt`](https://docs.asyncswap.org/llms.txt), and the public API is at [api.asyncswap.org](https://api.asyncswap.org). An agent can do everything above with the same calls: a common pattern is `topUpPriorityFee` plus `matchBook` in one `multicall` ([example](priority-fee-top-ups.md)).
+AsyncSwap is also a Uniswap v4 hook. In a pool that uses it, an exact-input swap with this hook data places an order:
 
-## Things that trip people up
+```solidity
+hookData = abi.encode(owner, base, price);
+```
 
-- **Forgetting `setExecutor`.** The first order on each pool reverts `NotAuthorizedExecutor` until the maker allows the Router.
-- **`userData` must agree with `order`:** same owner, the Router as executor, same `amountOutMin` and `priorityFee`.
-- **Losing the salt.** Reprices, cancels and fills need it; it is only in the `AsyncOrderCreated` event.
-- **`msg.value` and the MEV tax.** Taxed calls need the tax on top of any native deposit. Inside `multicall`, which is not payable, send the transaction with no priority fee.
-- **Proceeds as claims.** Matched orders pay out as PoolManager claims; show them to the user and offer `withdrawClaims`.
+- The order belongs to `owner`, who also receives whatever trades at once.
+- The swapper receives nothing, so set the router's minimum output to zero. The order's price is the protection.
+- Exact-output swaps revert.
+- A swap with no hook data is a normal Uniswap swap. It doesn't use the book.
+
+## Common mistakes
+
+- Swapping the two tokens, which opens a different book.
+- Using the token's decimals for `price` instead of the formula above.
+- Sending ETH that doesn't match: `place` needs exactly `amount`, and `fill` needs exactly `amountIn`, or none for a flash fill. Anything else reverts with `WrongValue`.
+- Waiting for proceeds without calling `claim`.

@@ -1,5 +1,5 @@
 // Assemble the site's generated pages from the repository before `vocs dev` / `vocs build`:
-//   - docs/*.md                          -> generated src/pages/protocol/
+//   - docs/*.md                          -> generated src/pages/
 //   - audit/AUDIT_SCOPE.md                -> src/pages/audit/scope.md
 //   - `forge doc` (NatSpec in src/)       -> src/pages/reference/src/ + src/generated/reference-sidebar.ts
 // docs/ and audit/ stay the source of truth; everything written here is git-ignored.
@@ -19,44 +19,37 @@ const routes = {
   'README.md': '/',
   'docs/trade.md': '/trade',
   'docs/fill.md': '/fill',
-  'docs/liquidity.md': '/liquidity',
   'docs/integrate.md': '/integrate',
-  'docs/protocol.md': '/protocol/overview',
-  'docs/v4-accounting.md': '/protocol/v4-accounting',
-  'docs/build-and-deploy.md': '/protocol/build-and-deploy',
-  'docs/order-lifecycle.md': '/protocol/order-lifecycle',
-  'docs/flash-fills.md': '/protocol/flash-fills',
-  'docs/dutch-auction.md': '/protocol/dutch-auction',
-  'docs/repricing-signatures.md': '/protocol/repricing-signatures',
-  'docs/priority-fee-top-ups.md': '/protocol/priority-fee-top-ups',
-  'docs/contract-call-sequences.md': '/protocol/contract-call-sequences',
-  'docs/price-key-crossing.md': '/protocol/price-key-crossing',
-  'docs/dynamic-fee-ordering.md': '/protocol/dynamic-fee-ordering',
+  'docs/scripts.md': '/scripts',
+  'docs/protocol.md': '/protocol',
   'docs/deployments.md': '/deployments',
   'docs/governance.md': '/governance',
-  'audit/AUDIT_SCOPE.md': '/audit/scope',
+  'docs/security.md': '/security',
   'docs/safe-harbor.md': '/security/safe-harbor',
+  'audit/AUDIT_SCOPE.md': '/audit/scope',
 }
 
 // One-line summaries for the generated guides: vocs reads them from frontmatter into llms.txt.
 const descriptions = {
-  '/trade': 'Place, reprice and cancel a limit order, collect tokens or claims, fees and priority bids, in plain words with the Router calls.',
-  '/fill': 'Fill orders with your own tokens or with a flash fill, Dutch auctions, matchBook, pool-liquidity fills and the MEV tax.',
-  '/liquidity': 'Open an Async Swap pool, add liquidity, and what LPs earn from pool fills and backrun fees.',
-  '/integrate': 'Addresses, read calls, Router actions, signed actions, the events that rebuild the book, and common integration mistakes.',
-  '/protocol/overview': 'How it works, for auditors: components, where funds live, placing an order and authorization, in diagrams.',
-  '/protocol/v4-accounting': 'How the hook uses Uniswap v4 custom and flash accounting, custody in ERC-6909 claims, hook permissions and the matching engine.',
-  '/protocol/build-and-deploy': 'Linked libraries, the deploy script, verification, module layout and deployment shape.',
-  '/protocol/order-lifecycle': 'How an order is placed, matched, filled, repriced and cancelled, how priority bids are paid, and how to cancel and withdraw claims in one Router.multicall.',
-  '/protocol/flash-fills': 'Flash fills with no inventory: fillOrderWithCallback, nested fillOrderInCallback, the per-fill MEV tax paid in flash-accounting style, and pools without the numeraire.',
-  '/protocol/dutch-auction': 'Dutch auction orders: a premium above the floor that flash fillers pay, falling to zero over blocks with no keeper, and how each fill path sees it.',
-  '/protocol/contract-call-sequences': 'Step-by-step contract calls for opening pools and placing, matching, filling, cancelling (alone or batched) and redeeming orders.',
-  '/protocol/price-key-crossing': 'How limit prices map to price keys and when two orders cross.',
-  '/protocol/dynamic-fee-ordering': 'How Async Swap captures backrun MEV with a dynamic fee on pool fills that move the price back, split between LPs and the protocol.',
-  '/deployments': 'Contract addresses and faucets for the testnets (Unichain Sepolia, Robinhood Chain testnet); no mainnet yet. Also at /deployments.json.',
+  '/trade': 'Place a buy or sell order at your price, get paid, cancel, and what it costs.',
+  '/fill': 'Fill waiting orders with your own money or with a flash fill, in tokens or ETH.',
+  '/integrate': 'Prices, pairs, read calls, the events that rebuild the book, Uniswap hook data and common mistakes.',
+  '/scripts': 'One script per step: deploy, create a pool, place, swap, fill, claim and cancel.',
+  '/protocol': 'How one fill clears thousands of orders, where the money is held, and how amounts round.',
+  '/deployments': 'Not deployed yet. Testnet addresses of the previous version, and faucets. Also at /deployments.json.',
   '/governance': 'The ASWAP governance token: one address on Base, Ethereum, Optimism and Unichain, fixed 1B supply, bridging routes, delegation and voting, permits and migration from the previous token.',
+  '/security': 'What you trust, how reentrancy is handled, how it is tested, known limits and how to report a problem. Unaudited.',
   '/security/safe-harbor': 'SEAL Whitehat Safe Harbor: scope, bounty terms, on-chain registration and how whitehats rescue funds during an active exploit.',
-  '/audit/scope': 'Audit scope: frozen commit, files in scope, trust assumptions, known issues and the status of every previous finding.',
+  '/audit/scope': 'The files to review, what must always hold, and what is accepted. No audit has started.',
+}
+
+// The networks in deployments/, for /deployments.json.
+const networks = {
+  1301: { name: 'Unichain Sepolia', network: 'testnet', explorerUrl: 'https://sepolia.uniscan.xyz', usdc: '0x31d0220469e10c4e71834a79b1f276d740d3768f' },
+  8453: { name: 'Base', network: 'mainnet', explorerUrl: 'https://basescan.org', usdc: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' },
+  31337: { name: 'Anvil', network: 'local' },
+  46630: { name: 'Robinhood Chain Testnet', network: 'testnet', explorerUrl: 'https://explorer.testnet.chain.robinhood.com', usdc: '0x7E955252E15c84f5768B83c41a71F9eba181802F' },
+  99801: { name: 'Elysium Testnet', network: 'testnet', explorerUrl: 'https://testnet.elysium.kinetiq.xyz', usdc: '0x7d29d8047b905000459c0e80c34a26ceedcb47b2' },
 }
 
 function reset(dir) {
@@ -77,22 +70,20 @@ function rewriteLinks(markdown, source) {
   })
 }
 
-/// Every network's registry (deployments/<chainId>/<chainId>.json) with its chains.json entry, for agents and apps.
+/// Every network's registry (deployments/<chainId>/<chainId>.json) with its network's details, for agents and apps.
 function deployments() {
-  const { chains } = JSON.parse(readFileSync(join(repo, 'script/config/chains.json'), 'utf8'))
-  const byId = Object.fromEntries(Object.entries(chains).map(([key, chain]) => [chain.chainId, { key, ...chain }]))
   const dir = join(repo, 'deployments')
   return readdirSync(dir)
-    .filter((id) => /^\d+$/.test(id) && existsSync(join(dir, id, `${id}.json`)) && byId[id]?.network !== 'local')
+    .filter((id) => /^\d+$/.test(id) && existsSync(join(dir, id, `${id}.json`)) && networks[id]?.network !== 'local')
     .map((id) => {
       const record = JSON.parse(readFileSync(join(dir, id, `${id}.json`), 'utf8'))
-      const chain = byId[id]
+      const chain = networks[id]
       return {
         chainId: record.chainId,
         name: chain?.name ?? null,
         network: chain?.network ?? null,
         explorerUrl: chain?.explorerUrl ?? null,
-        numeraire: chain?.contracts?.usdc ?? null,
+        numeraire: chain?.usdc ?? null,
         release: record.release ?? null,
         sourceCommit: record.sourceCommit ?? null,
         features: record.features ?? {},
@@ -103,7 +94,8 @@ function deployments() {
 }
 
 function syncGuides() {
-  reset(join(pages, 'protocol'))
+  for (const route of Object.values(routes)) rmSync(join(pages, `${route.slice(1)}.md`), { force: true })
+  rmSync(join(pages, 'protocol'), { recursive: true, force: true }) // pages of the previous docs
   reset(join(pages, 'audit'))
   reset(join(pages, 'security'))
   for (const [file, route] of Object.entries(routes)) {
@@ -174,5 +166,5 @@ syncGuides()
 syncReference()
 const count = (dir) => (existsSync(dir) ? readdirSync(dir, { recursive: true }).filter((f) => /\.mdx?$/.test(f)).length : 0)
 console.log(
-  `synced ${count(join(pages, 'protocol')) + count(join(pages, 'audit'))} guides and ${count(join(pages, 'reference/src'))} reference pages into ${relative(repo, pages)}`,
+  `synced ${Object.keys(routes).length - 1} guides and ${count(join(pages, 'reference/src'))} reference pages into ${relative(repo, pages)}`,
 )

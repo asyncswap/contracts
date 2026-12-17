@@ -31,16 +31,19 @@ never protects whoever started the exploit.
 
 ### Accounts in scope
 
-Chains use CAIP-2 ids. Each chain lists the hook, `Router` and `FeeVault` from the per-chain registry in
-[`deployments/`](../deployments). Pools and orders live inside the hook's PoolManager accounting, so the hook is
-where user funds sit.
+Chains use CAIP-2 ids. Each chain lists one contract, `AsyncSwap`: its PoolManager claims are where user funds sit.
+Add a chain once the contract is deployed there.
 
 | Chain | CAIP-2 | Accounts | Child contract scope |
 | --- | --- | --- | --- |
-| Base | `eip155:8453` | `AsyncSwap`, `Router`, `FeeVault` | `None` for each listed address |
-| Unichain | `eip155:130` | same, after mainnet deployment | `None` |
-| Robinhood Chain | **TBD** | same, after mainnet deployment | `None` |
-| Arc | **TBD** | same, after mainnet deployment | `None` |
+| Unichain | `eip155:130` | `AsyncSwap`, after mainnet deployment | `None` |
+| Robinhood Chain | `eip155:4663` | same | `None` |
+| Arc | `eip155:5042` | same | `None` |
+| Base | `eip155:8453` | same | `None` |
+| Base, earlier version | `eip155:8453` | `0x91D5A147C95efee3474B0d89Ff8f9C875463a888`, `0x411d6B5159B3E0F3cDEeD5ee87A607DA38b91357`, `0x4f3EA396DDc3e33fA69Bc3A30706EF8Dd65d36B3` | `None` |
+
+The earlier Base contracts are retired, but anyone can still call them, so they stay covered. They held no ETH, USDC or
+WETH on 2026-12-17.
 
 ### Recovery address by chain
 
@@ -50,14 +53,27 @@ chain to the agreement, or send rescued funds there, until `getThreshold()` on t
 
 | Chain | Recovery address | Safe deployed |
 | --- | --- | --- |
-| Base | `0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7` | Yes, 2 of 3 (checked 2026-12-14) |
-| Robinhood Chain | same | Yes, 2 of 3 (checked 2026-12-14) |
-| Unichain | same | Yes, 2 of 3 (checked 2026-12-14) |
-| Arc | same | Yes, 2 of 3 (checked 2026-12-14) |
+| Base | `0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7` | Yes, 2 of 3 (checked 2026-12-17) |
+| Robinhood Chain | same | Yes, 2 of 3 (checked 2026-12-17) |
+| Unichain | same | Yes, 2 of 3 (checked 2026-12-17) |
+| Arc | same | Yes, 2 of 3 (checked 2026-12-17) |
 
-Use `All` instead on the deployer address if future hooks should be covered without editing the agreement. When a
-new hook is deployed, add it with the V3 `addChains` script, or `addOrSetChains` to replace an entry, and read back
+When a new contract is deployed, add it with the V3 `addChains` script, or `addOrSetChains` to replace an entry, and read back
 the result with `getDetails()`.
+
+### What a rescue looks like
+
+`AsyncSwap` has no owner, pause or upgrade, so the team can't stop an exploit. A rescue means reaching the funds before
+the attacker does, usually with the same bug, and sending them to the recovery Safe. That makes this agreement the main
+protection once an exploit has begun.
+
+- **Where the funds are:** PoolManager ERC-6909 claims owned by `AsyncSwap`. The id is the token's address as a number,
+  and ETH is 0.
+- **What to send:** tokens or ETH. The Safe can also receive the claims themselves, which is faster if time is short, but
+  it then needs a helper contract to redeem them.
+- **What owners can do:** `cancel` their orders. Nobody can switch that off, and it works for as long as the funds are there.
+- **Afterwards:** what each owner is due can be worked out from the events and `status` as of the block before the
+  exploit, and the Safe pays it back.
 
 ## On-chain registration
 
@@ -69,21 +85,20 @@ The V3 contracts are deployed with CREATE3 at the same address on every chain wh
 | `AgreementFactory` | `0xcf317fE605397bC3fae6DAD06331aE5154F277fF` |
 | `ChainValidator` (proxy) | `0xd01C76ccE414d9B0a294abAFD94feD2e0B88675D` |
 
-The registry has code on Base and **none on Unichain** (checked 2026-12-12), **Robinhood Chain** (checked
-2026-12-13) **or Arc** (checked 2026-12-14). One agreement can list every chain, so we register it once on a chain
-where the registry exists (Base). Its scope still covers the other chains.
+The registry has code on Base and **none on Unichain, Robinhood Chain or Arc** (checked 2026-12-17). One agreement can
+list every chain, so we register it once, on Base. Its scope still covers the other chains.
 
 Steps:
 
 1. Fill [`script/config/safe-harbor.json`](../script/config/safe-harbor.json). It follows SEAL's
    [V3 example](https://github.com/security-alliance/safe-harbor/blob/v3.0/registry-contracts/examples/agreementDetails.json).
-   Replace every placeholder.
+   Replace every placeholder and add the new deployments to `chains`.
 2. Deploy the agreement without registering it, using SEAL's
    [`AdoptSafeHarbor.s.sol`](https://github.com/security-alliance/safe-harbor/blob/v3.0/registry-contracts/script/AdoptSafeHarbor.s.sol):
 
    ```bash
    AGREEMENT_DETAILS_PATH=script/config/safe-harbor.json \
-   AGREEMENT_OWNER=<owner safe> \
+   AGREEMENT_OWNER=<safe> \
    AGREEMENT_FACTORY=0xcf317fE605397bC3fae6DAD06331aE5154F277fF \
    CHAIN_VALIDATOR_ADDRESS=0xd01C76ccE414d9B0a294abAFD94feD2e0B88675D \
    ADOPT_TO_REGISTRY=false \
@@ -93,15 +108,15 @@ Steps:
    Run it from a checkout of `security-alliance/safe-harbor` at `v3.0`.
 3. Verify the deployed agreement: call `getDetails()` and compare the scope, each recovery address, the contacts
    and the bounty with this page.
-4. Register it from the protocol owner Safe: in the Transaction Builder, call
+4. Register it from the Async Swap Safe: in the Transaction Builder, call
    `SafeHarborRegistry.adoptSafeHarbor(<agreement>)`. The registry records the caller as the adopter, so it must be
-   the owner Safe. Simulate first and check for a `SafeHarborAdoption` event with the Safe as `adopter`.
-5. Check `getAgreement(<owner safe>)` returns the agreement, then fill in its address below.
+   that Safe. Simulate first and check for a `SafeHarborAdoption` event with the Safe as `adopter`.
+5. Check `getAgreement(<safe>)` returns the agreement, then fill in its address below.
 
 | Field | Value |
 | --- | --- |
 | Agreement address | **TBD** |
-| Adopter | **TBD** (owner Safe) |
+| Adopter | **TBD** (the Async Swap Safe) |
 | Registration transaction | **TBD** |
 
 ## Terms of Service and announcement

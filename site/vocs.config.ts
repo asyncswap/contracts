@@ -5,7 +5,7 @@ import { sidebar as referenceSidebar } from './src/generated/reference-sidebar.t
 export default defineConfig({
   title: 'Async Swap',
   description:
-    'A Uniswap v4 hook that adds bids and asks to the pool. Every swap is a limit order that fills against the book or the pool\'s liquidity, whichever is better.',
+    'An on-chain order book on Uniswap v4. Trade any size at your price, peer to peer.',
   // vocs emits <base href={baseUrl}>, so it is set only for the published build (the docs workflow);
   // left unset, local `dev`/`preview` load everything from localhost.
   baseUrl: process.env.DOCS_BASE_URL,
@@ -24,7 +24,7 @@ export default defineConfig({
   },
   topNav: [
     { text: 'Guides', link: '/trade' },
-    { text: 'How it works', link: '/protocol/overview' },
+    { text: 'How it works', link: '/protocol' },
     { text: 'Contracts', link: '/reference' },
     { text: 'Deployments', link: '/deployments' },
     { text: 'Governance', link: '/governance' },
@@ -37,33 +37,18 @@ export default defineConfig({
       text: 'Guides',
       items: [
         { text: 'Trade', link: '/trade' },
-        { text: 'Fill and keep', link: '/fill' },
-        { text: 'Provide liquidity', link: '/liquidity' },
+        { text: 'Fill orders', link: '/fill' },
         { text: 'Integrate', link: '/integrate' },
+        { text: 'Run the scripts', link: '/scripts' },
       ],
     },
-    {
-      text: 'How it works',
-      collapsed: true,
-      items: [
-        { text: 'Overview', link: '/protocol/overview' },
-        { text: 'Built on v4 accounting', link: '/protocol/v4-accounting' },
-        { text: 'Order lifecycle and priority bids', link: '/protocol/order-lifecycle' },
-        { text: 'Contract call sequences', link: '/protocol/contract-call-sequences' },
-        { text: 'Price keys and crossing', link: '/protocol/price-key-crossing' },
-        { text: 'Dynamic fee ordering', link: '/protocol/dynamic-fee-ordering' },
-        { text: 'Flash fills and non-numeraire pools', link: '/protocol/flash-fills' },
-        { text: 'Dutch auction orders', link: '/protocol/dutch-auction' },
-        { text: 'Priority fee top-ups', link: '/protocol/priority-fee-top-ups' },
-        { text: 'Signed price changes', link: '/protocol/repricing-signatures' },
-        { text: 'Build and deploy', link: '/protocol/build-and-deploy' },
-      ],
-    },
+    { text: 'How it works', link: '/protocol' },
     { text: 'Deployments', link: '/deployments' },
     { text: 'Governance', link: '/governance' },
     {
       text: 'Security',
       items: [
+        { text: 'Overview', link: '/security' },
         { text: 'Audit scope', link: '/audit/scope' },
         { text: 'Whitehat Safe Harbor', link: '/security/safe-harbor' },
       ],

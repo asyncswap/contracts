@@ -1,78 +1,53 @@
 # Trade
 
-Place a limit order, change its price, cancel it, and collect what you are owed. Most people do all of this in the app at [app.asyncswap.org](https://app.asyncswap.org); this page explains what happens and which contract calls the app makes.
-
-## The idea in one paragraph
-
-An order says: *"I sell this much of token A, and I want at least this much of token B."* Those two numbers are your limit price. The hook holds what you sell, and the order waits on the book until someone gives you at least your price. You never get less than your minimum (minus a 0.02% fee), and you can cancel any time for a full refund of what has not filled.
+Say what you want to buy or sell and your price. Your order trades at once with any orders that meet that price, and whatever is left waits in the book until someone fills it or you cancel it.
 
 ## Place an order
 
-1. **Allow the Router once per pool.** The Router places and fills orders for you, so the hook needs your permission first: call `AsyncSwap.setExecutor(poolId, router, true)`. A relayer can submit this for you from a signature instead (see [Integrate](integrate.md#signed-actions)).
-2. **Approve the token you sell** to the Router, for the amount you sell (plus your priority bid, if you add one, in the stablecoin).
-3. **Call `Router.swap(order, userData)`.** In `order` set the pool, yourself as `owner`, the direction, `amountIn` (what you sell) and `amountOutMin` (the least you accept). `userData` repeats your address, the Router as executor, `amountOutMin` and `priorityFee`.
+Call `place(base, quote, isBuy, amount, price)`.
 
-Your order is matched immediately against the best opposite orders. Whatever is left rests on the book. The hook gives the order a `salt` and emits it in `AsyncOrderCreated`: keep it, you need it to reprice or cancel.
+| Input | What it means |
+| --- | --- |
+| `base` | The token being priced, for example a stock or ETH |
+| `quote` | The token it is priced in, for example USDC |
+| `isBuy` | `true` to buy `base`, `false` to sell it |
+| `amount` | What you pay: `quote` for a buy, `base` for a sell |
+| `price` | The worst price you accept. See [how prices are written](integrate.md#prices) |
 
-Selling native ETH? Send it as `msg.value` instead of approving.
+Approve the AsyncSwap contract to spend the token first. To pay in ETH, use the zero address as the token and send exactly `amount` with the call.
 
-<details>
-<summary>Details</summary>
+You never get a worse price than the one you set, give or take one unit of rounding. If better orders are waiting, you get their price.
 
-- `order.amountIn` and `amountOutMin` are raw token units. Their ratio is your exact limit; on the book the order sits on the 0.01%-wide price level just below it.
-- `msg.value` must also cover the MEV tax (see [Fees](#fees)). Anything extra comes back to you as ETH claims.
-- The order id is `keccak256(chainId, poolId, owner, zeroForOne, salt)`.
+### Example
 
-</details>
+The book has 10 shares for sale at $250 and 10 more at $252. You place a buy of $10,000 at $251.
 
-## Change your price
+1. You buy the 10 shares at $250 for $2,500. They arrive in the same transaction, less the fee.
+2. The shares at $252 cost more than your limit, so they stay.
+3. Your other $7,500 waits in the book as a buy order at $251.
 
-Call `AsyncSwap.updatePrice(order, newAmountOutMin)` from your own wallet. It needs no Router and no approval. The order moves to its new price level and joins the back of the queue there.
+## Who goes first
 
-A relayer can also submit a signed price change for you (`updatePriceWithSig`).
+The best price is always filled first. At the same price, the earliest order is filled first.
+
+## Get paid
+
+When your order is filled, what you earned waits in the contract until someone calls `claim(order)`. Anyone can call it, and it always pays the order's owner, so an app or a bot can do it for you. You can claim while the order is still partly open.
 
 ## Cancel
 
-Call `Router.cancelOrder(order)`. Everything that has not filled comes back to you, with no fee. Use `Router.cancelAndWithdraw(order)` to also turn native ETH refunds straight into ETH in one step.
+Call `cancel(order)` at any time. You get back what hasn't sold, and you are paid for what has.
 
-Cancelling always works, even if you later revoke other executors.
+To change your price, cancel and place a new order. It joins the back of the queue at its new price.
 
-## Collect what you are owed
-
-Depending on how your order filled, you receive the other token either as **tokens in your wallet** or as **claims** in the Uniswap PoolManager:
-
-| How it filled | You receive |
-| --- | --- |
-| A filler paid your price | Tokens (native ETH as claims) |
-| The pool filled all of it | Tokens (native ETH as claims) |
-| Matched with another order, or partly filled by the pool | Claims |
-| Cancelled | Tokens (native ETH as claims) |
-
-Claims are a receipt for tokens held by the PoolManager. Turn them into tokens with `Router.withdrawClaims(currencies, amounts)` after approving the Router for those claims on the PoolManager, or batch it with a cancel in `Router.multicall`.
+Orders don't expire.
 
 ## Fees
 
-| What | Who pays | How much |
-| --- | --- | --- |
-| Book match or filler fill | Each side, out of what it receives | 0.02% |
-| Fill from pool liquidity | The order | 0.02% to LPs + 0.01% to the protocol |
-| Backrun of a pool fill | The pool fill that moves the price back | About half the gap it closes ([details](dynamic-fee-ordering.md)) |
-| MEV tax | Whoever places or fills, in ETH | Your transaction's priority fee per gas × a fixed gas amount. Zero if you send no priority fee. |
-| Cancel, reprice | — | Free (gas only) |
+Each side pays 0.02% of what it receives, rounded up. Placing, claiming and cancelling have no fee besides gas.
 
-## Optional: pay for priority
+## Good to know
 
-Orders at the same price queue by arrival. You can jump ahead of orders at your exact price by adding a **priority bid** in the stablecoin when you place the order, or later with `Router.topUpPriorityFee(order, addedFee)`.
-
-- A nonzero bid must be at least 0.1% of the order's dollar value, and never more than $0.10 is required.
-- Bids are not refunded. They are spent as the order fills; what is left goes to the protocol when the order closes.
-- A bid only orders equal prices. It never beats a better price and does not guarantee a fill.
-
-More: [Order lifecycle and priority bids](order-lifecycle.md).
-
-## Limits to know
-
-- **Smallest order:** each order must trade at least 0.0001 of a whole token on its token side (on the current deployments there is no dollar minimum).
-- **Leftovers below that size** after a partial fill are closed and refunded to you as claims.
-- **No expiry.** An order rests until it fills or you cancel it.
-- **Pool rules are fixed** when the hook is deployed; no one can change them under your live order.
+- **An order needs someone on the other side.** It fills when another order crosses it or a filler takes it. Uniswap pool liquidity doesn't fill it by itself.
+- **Some tokens can't be used.** Tokens that take a fee on each transfer are refused.
+- **Balances that change by themselves aren't tracked.** If a token rebases, for example after a stock split, open orders keep their old amount and price. Cancel them first.

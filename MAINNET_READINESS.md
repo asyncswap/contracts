@@ -1,51 +1,21 @@
 # Mainnet readiness
 
-**Blocked: waiting for audit.** Scope: [`audit/AUDIT_SCOPE.md`](audit/AUDIT_SCOPE.md), frozen at
-`5d50df56896240ab798e1b60e2a0315b000a3b18`. If `src/` or `script/` changes before the audit starts, re-freeze and update that file.
+**Blocked: not audited.** Scope: [`audit/AUDIT_SCOPE.md`](audit/AUDIT_SCOPE.md).
 
-## Confirm before broadcast
+- [ ] Freeze the commit and complete an independent audit. Fix or acknowledge every finding, with a test for each fix.
+- [ ] Support the new contract in the indexer, API and app, including claiming for makers.
+- [ ] Deploy to the testnets and run every script in `script/` there.
+- [ ] Have at least one filler or market maker ready on day one.
+- [ ] Confirm the two values that can never change: the PoolManager and the fee recipient.
+- [ ] Adopt Safe Harbor **before** accepting deposits, because nobody can pause the contract: decide the open terms, then
+      register it ([`docs/safe-harbor.md`](docs/safe-harbor.md)). Add each address as soon as it is deployed.
+- [ ] Deploy to mainnet, verify the source, and check `poolManager()` and `feeRecipient()` on chain.
 
-Fixed at deployment, with no setter:
+| | PoolManager |
+| --- | --- |
+| Unichain (130) | `0x1F98400000000000000000000000000000000004` |
+| Robinhood Chain (4663) | `0x8366a39CC670B4001A1121B8F6A443A643e40951` |
+| Arc (5042) | `0x8366a39CC670B4001A1121B8F6A443A643e40951` |
+| Base (8453) | `0x498581fF718922c3f8e6A244956aF099B2652b2b` |
 
-- **Minimum order:** `DEPLOY_MIN_ORDER_USD`, default 0
-
-| | Unichain (130) | Base (8453) |
-|---|---|---|
-| Owner | `0xb1F0982E02f9F71E60512fd47471d76610CcB556` | `0x33ce69DA05c3ad30A3b525625F950fAda8673205` |
-| USDC | `0x078D782b760474a361dDA0AF3839290b0EF57AD6` | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` |
-| PoolManager | `0x1F98400000000000000000000000000000000004` | `0x498581fF718922c3f8e6A244956aF099B2652b2b` |
-| MEV tax gas | 20,000,000 | 20,000,000 |
-| Script | `script/deploy-unichain.sh` | `script/deploy-base.sh` |
-
-MEV tax gas is set per chain in `script/config/chains.json`.
-
-## After the audit
-
-- [ ] Fix or acknowledge every finding, with a regression test for each fix.
-- [ ] Recheck contract sizes; Router has 21 bytes and AsyncSwap 484 left under the 24,576-byte limit.
-- [ ] Stress test at 100 transactions per block.
-  Local one-sided block packing passed in interface PR #175. Additional
-  [matching, liquidity, withdrawals and sustained-read tests](benchmarks/stress/README.md)
-  pass locally; these stateful tests do not close the broader block-packing gate.
-  The [bounded public-testnet ingestion/read soak](benchmarks/soak/README.md)
-  passed: 98 transactions, 96 reconciled lifecycle events and 10,016 successful
-  reads over 10 minutes 26 seconds. This does not establish multi-hour resilience
-  or crossing-heavy block capacity. The [crossing-capacity matrix](benchmarks/crossing/README.md)
-  is now measured: all 1,000 transactions and 5,200 pairs settled correctly,
-  but no workload fit 100 crossing transactions into a 30-million-gas block.
-  The observed first blocks held 44–51 single-fill transactions or 10–12
-  eight-fill transactions. This capacity target remains unmet at that budget.
-- [ ] Rehearse the deployment on a Unichain and a Base fork, then pin and verify the bytecode.
-- [ ] Deploy `TokenClaims` and `NativeClaims` with the core contracts.
-- [ ] Ship claim redemption in the indexer and frontend.
-- [ ] Adopt SEAL Whitehat Safe Harbor: decide the TBD terms, then register the agreement ([`docs/safe-harbor.md`](docs/safe-harbor.md)).
-
-`script/check-mainnet-readiness.sh` exits non-zero until all of this is done.
-
-The outer tick bitmap changes the order-book storage layout. Deploy a new hook with linked
-`TickBitmap` and `EligiblePrice` libraries; do not reinterpret an existing radix book as bitmap state.
-Order records and price-level queues are packed differently from every deployed hook, so they also need a new one.
-See [optimization validation](benchmarks/orderbook/README.md) for measurements and compiler settings.
-
-Fee top-ups add the linked `PriorityFeeUpdates` library and a maker-authorized Router endpoint.
-Both are included in the refreshed scope. Deploy a new hook and Router after audit clearance. See [fee top-ups](docs/priority-fee-top-ups.md).
+Fee recipient on all of them: the 2-of-3 Safe `0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7`.

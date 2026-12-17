@@ -2,7 +2,7 @@
 src = "src"
 out = "out"
 libs = ["dependencies"]
-ffi = true
+ffi = false
 fs_permissions = [
   # Formal immutable checks read compiler-declared byte ranges from artifacts.
   { access = "read", path = "./out/" },

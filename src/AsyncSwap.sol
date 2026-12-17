@@ -1,815 +1,241 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
-import {TokenTransfers} from "./libraries/TokenTransfers.sol";
-import {AsyncFiller} from "@async-swap/libraries/AsyncFiller.sol";
-import {LevelSweep} from "@async-swap/libraries/LevelSweep.sol";
-import {IncomingMatching} from "@async-swap/libraries/IncomingMatching.sol";
-import {AsyncMatching} from "@async-swap/libraries/AsyncMatching.sol";
-import {MultiAsset} from "@async-swap/libraries/MultiAsset.sol";
-import {DutchAuction} from "@async-swap/libraries/DutchAuction.sol";
-import {PriorityFeeUpdates} from "@async-swap/libraries/PriorityFeeUpdates.sol";
-import {OrderSignatures} from "@async-swap/libraries/OrderSignatures.sol";
-import {AsyncOrder, AsyncOrderLibrary} from "@async-swap/types/AsyncOrder.sol";
-import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
-import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
-import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
-import {CurrencySettler} from "@async-swap/libraries/CurrencySettler.sol";
-import {IPoolManager, ModifyLiquidityParams, SwapParams} from "v4-core/interfaces/IPoolManager.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IHooks} from "v4-core/interfaces/IHooks.sol";
+import {IPoolManager, SwapParams} from "v4-core/interfaces/IPoolManager.sol";
+import {IUnlockCallback} from "v4-core/interfaces/callback/IUnlockCallback.sol";
 import {Hooks} from "v4-core/libraries/Hooks.sol";
-import {LPFeeLibrary} from "v4-core/libraries/LPFeeLibrary.sol";
-import {TickMath} from "v4-core/libraries/TickMath.sol";
-import {SafeCast} from "v4-core/libraries/SafeCast.sol";
-import {BeforeSwapDelta, toBeforeSwapDelta} from "v4-core/types/BeforeSwapDelta.sol";
+import {TransientStateLibrary} from "v4-core/libraries/TransientStateLibrary.sol";
+import {BeforeSwapDelta, BeforeSwapDeltaLibrary, toBeforeSwapDelta} from "v4-core/types/BeforeSwapDelta.sol";
 import {Currency} from "v4-core/types/Currency.sol";
-import {PoolId} from "v4-core/types/PoolId.sol";
-import {PoolIdLibrary, PoolKey} from "v4-core/types/PoolKey.sol";
-import {FeeVault} from "src/FeeVault.sol";
-import {BaseHook} from "src/BaseHook.sol";
+import {PoolKey} from "v4-core/types/PoolKey.sol";
+import {IFiller} from "./IFiller.sol";
+
+/// @notice An offer to sell `amountIn` of `input` for at least `amountOut` of `output`. The terms never change.
+struct Order {
+    address owner;
+    Currency input;
+    Currency output;
+    uint128 amountIn;
+    uint128 amountOut;
+    uint256 nonce; // assigned by the contract, so no two orders share an id
+}
 
 /// @title AsyncSwap
-/// @author @msakiart
-/// @notice Uniswap v4 hook that converts an exact-input swap into an open async order: the maker
-///         deposits their input via `_beforeSwap`. Crossing orders settle directly at the resting
-///         limit; fillers settle unmatched orders.
+/// @notice Peer-to-peer limit orders. A maker deposits tokens at a price; anyone can fill all or part of the order at
+///         that price; the maker can cancel what is left. Deposits are held as Uniswap v4 PoolManager claims.
 ///
-///         Makers can also act by EIP-712 signature (`setExecutorWithSig`, `updatePriceWithSig`) so a
-///         relayer pays gas and the wallet shows a readable message. See `OrderSignatures` for types.
-contract AsyncSwap is BaseHook, EIP712 {
-    using SafeCast for *;
-    using CurrencySettler for Currency;
-    using PoolIdLibrary for PoolKey;
-    using AsyncFiller for AsyncFiller.State;
-    using AsyncFiller for AsyncFiller.Book;
-    using AsyncOrderLibrary for AsyncOrder;
+///         It is also a v4 hook: a swap in one of its pools with `hookData = abi.encode(owner, amountOut)` becomes an
+///         order instead of trading. A swap without hook data trades against the pool's liquidity as usual.
+///
+/// @dev ERC20 only (use WETH for ETH). Tokens that take a fee on transfer can't be deposited.
+contract AsyncSwap is IUnlockCallback {
+    using SafeERC20 for IERC20;
+    using TransientStateLibrary for IPoolManager;
 
-    /// @notice Per-pool order book.
-    mapping(PoolId poolId => AsyncFiller.State) public asyncOrders;
-    mapping(PoolId poolId => AsyncFiller.Book) private priceBooks;
+    /// @notice Fee on what each side receives: 0.02%, rounded up.
+    uint256 public constant FEE_BPS = 2;
 
-    /// @notice Protocol owner authorized to collect vault fees and sweep stranded balances.
-    address public owner;
+    IPoolManager public immutable poolManager;
+    address public immutable feeRecipient;
 
-    /// @notice Address nominated by `transferOwnership`; becomes owner on `acceptOwnership`.
-    address public pendingOwner;
+    /// @notice Input still for sale, by order id. Zero once an order is filled or cancelled.
+    mapping(bytes32 id => uint256) public remaining;
+    /// @notice Fees waiting for `collect`.
+    mapping(Currency => uint256) public fees;
+    uint256 public orderCount;
 
-    /// @notice Holds fee claims separately from open-order escrow.
-    FeeVault public immutable feeVault;
-
-    /// @notice Chain-specific USDC address. Every pool must include this exact currency.
-    Currency public immutable numeraire;
-
-    /// @notice The only swap caller the hook accepts, fixed at deployment. Only the Router settles a new order's input
-    ///         and hands it to `matchNewOrder`, so an order opened through any other caller would leave the
-    ///         transient pending-match id set for the rest of the transaction, and `matchBook` would skip that pool.
-    address public immutable router;
-
-    /// @notice Unordered nonces consumed by signed maker actions (`setExecutorWithSig`, `updatePriceWithSig`).
-    mapping(address maker => mapping(uint256 nonce => bool)) public nonceUsed;
-    /// @dev Running Dutch auctions by order id; see `DutchAuction`. Last, so earlier slots keep their places.
-    mapping(bytes32 orderId => DutchAuction.Auction) private auctions;
-
-    /// @notice Minimum order in numeraire base units (0: none), fixed at deployment for every pool so the
-    ///         owner cannot change the rules under live orders.
-    uint256 public immutable minOrder;
-
-    /// @notice $0.10 in numeraire base units, `10^(decimals - 1)`: the most a priority-bid floor can require.
-    uint64 public immutable priorityFeeCap;
-
-    /// @notice Decimal places of a whole asset token an order may trade, fixed at deployment: with 4, every order
-    ///         trades at least 0.0001 token on its asset side. 36 or more leaves only a 1-unit floor.
-    uint8 public immutable assetPrecision;
-
-    /// @notice Pool-level swap-event mirror; bytes32 poolId for indexer compatibility.
-    /// @dev    See https://github.com/OpenZeppelin/uniswap-hooks BaseAsyncSwap for the source pattern.
-    event HookSwap(
+    event OrderPlaced(
         bytes32 indexed id,
-        address indexed sender,
-        int128 amount0,
-        int128 amount1,
-        uint128 hookLPfeeAmount0,
-        uint128 hookLPfeeAmount1
+        address indexed owner,
+        Currency indexed input,
+        Currency output,
+        uint128 amountIn,
+        uint128 amountOut,
+        uint256 nonce
     );
+    event OrderFilled(bytes32 indexed id, address indexed filler, uint256 amountIn, uint256 amountOut);
+    event OrderCancelled(bytes32 indexed id, uint256 amountIn);
 
-    error ExactInputOnly();
-    error UnaccountedNativeOutput();
-    error NotOwner();
+    error ZeroAmount();
+    error AmountTooLarge();
     error ZeroAddress();
-    error UnsupportedNumeraireDecimals();
-    error AssetHasNoCode();
-    error SignatureExpired();
-    error InvalidSignature();
-    error NonceAlreadyUsed();
-    error InvalidNumeraire();
-    error NumeraireRequired();
-    error DynamicFeeRequired();
-    error NotSelf();
-    error NotTrustedRouter();
-    /// @notice Priority bids are paid in the numeraire, so orders on a pool without it take no bid.
-    error PriorityFeeNeedsNumeraire();
+    error NativeNotSupported();
+    error ExactInputOnly();
+    error OrderClosed();
+    error NotOrderOwner();
+    error NotPoolManager();
 
-    /// @notice Emitted when ownership is transferred.
-    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
-
-    /// @notice Emitted when the owner nominates a new owner.
-    event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
-
-    /// @notice Emitted when the owner sweeps an accumulated balance.
-    event Swept(Currency indexed currency, address indexed to, uint256 amount);
-
-    /// @notice Emitted when a maker burns a nonce, consumed or revoked.
-    event NonceInvalidated(address indexed maker, uint256 nonce);
-
-    /// @notice Emitted after each successful direct or signed executor authorization update.
-    /// @dev `allow` is the resulting permission, including when the value is unchanged.
-    event ExecutorSet(PoolId indexed poolId, address indexed maker, address indexed executor, bool allow);
-
-    /// @notice Pairwise direct escrow match; emitted by the linked matcher at the hook address.
-    event AsyncOrdersMatched(
-        PoolId indexed poolId,
-        bytes32 indexed sellOrderId,
-        bytes32 indexed buyOrderId,
-        uint256 assetAmount,
-        uint256 numeraireAmount
-    );
-
-    /// @notice An open order was fully executed against active Uniswap v4 pool liquidity.
-    event AsyncOrderLiquidityFilled(
-        PoolId indexed poolId, bytes32 indexed orderId, address indexed maker, uint256 amountIn, uint256 amountOut
-    );
-
-    /// @notice Mirror of `DynamicFeeOrdering.DynamicFeeCharged`, emitted by the linked library in this
-    ///         contract's context, so the hook's ABI decodes it.
-    event DynamicFeeCharged(
-        PoolId indexed poolId,
-        bytes32 indexed orderId,
-        Currency indexed currency,
-        uint256 toLps,
-        uint256 toFeeVault,
-        int24 refTick
-    );
-
-    /// @notice Mirror of `DynamicFeeOrdering.PoolPriceObserved`, emitted by the linked library in this
-    ///         contract's context so indexers can reconstruct completed pool-fill price movements.
-    event PoolPriceObserved(
-        PoolId indexed poolId,
-        bytes32 indexed orderId,
-        int24 tickBefore,
-        int24 tickAfter,
-        int24 refTick,
-        uint64 observedBlock
-    );
-
-    /// @notice Restricts a call to the protocol owner.
-    modifier onlyOwner() {
-        if (msg.sender != owner) revert NotOwner();
-        _;
+    enum Action {
+        Place,
+        Fill,
+        Cancel,
+        Collect
     }
 
-    /// @dev Transient slot — keccak256("asyncswap.hook.pendingNativeDeposit") - 1.
-    ///      Tracks ETH deposited to this contract within the current tx via
-    ///      `receive()`, so `executeOrder` can settle native output only out of
-    ///      the filler's just-received deposit rather than the contract's
-    ///      accumulated balance (which may include donations, stranded ETH,
-    ///      or in-flight native-input escrow). Cleared after each settle.
-    bytes32 constant PENDING_NATIVE_DEPOSIT_SLOT = 0x9c2a7e4f3b1d8a5c6e0f2d4b7a9c1e3d5f8b6a0c2e4d7b9f1a3c5e7d9b1f3a50;
-    /// @dev Transient hand-off from `_beforeSwap` to the Router after it settles the new input.
-    bytes32 constant PENDING_MATCH_ID_SLOT = 0x247d5e35be7fbfd4d95fd66ea940bfb4ee942bef70db6afae46dc83ce0f89eb2;
-    bytes32 constant PENDING_MATCH_EXECUTOR_SLOT = 0x9583e36f799bab8c4d06dc676d85ba05b4dfbde5934d5684d8e431d0fd3948da;
-
-    /// @notice Hook params decoded from the `hookData` of `IPoolManager.swap`. The maker sets
-    ///         `amountOutMin` (their limit price); `executor` is the address authorized to call fill.
-    ///         Salt is contract-assigned at create time (see `_createOrder`) and emitted in
-    ///         `AsyncOrderCreated` — the maker fetches it from the event log to reference the
-    ///         order in cancel / updatePrice later.
-    struct UserParams {
-        address user;
-        address executor;
-        uint256 amountOutMin;
-        uint256 priorityFee;
+    constructor(IPoolManager _poolManager, address _feeRecipient) {
+        if (_feeRecipient == address(0)) revert ZeroAddress();
+        poolManager = _poolManager;
+        feeRecipient = _feeRecipient;
+        Hooks.Permissions memory permissions;
+        permissions.beforeSwap = true;
+        permissions.beforeSwapReturnDelta = true;
+        Hooks.validateHookPermissions(IHooks(address(this)), permissions);
     }
 
-    /// @param _owner Explicit protocol owner. Not `msg.sender`: CREATE2 deployments run the
-    ///               constructor from the deterministic deployer, which could never act as owner.
-    /// @param _router The Router, deployed after the hook (it takes the hook in its constructor): pass its
-    ///                predicted address.
-    /// @param _minOrderUsd Minimum order in whole numeraire units, e.g. dollars (0: none). The constructor scales it
-    ///                     and the $0.10 bid cap by the numeraire's own `decimals()`, so neither can be mis-scaled.
-    /// @param _assetPrecision Decimal places of a whole asset token an order may trade (4: at least 0.0001 token).
-    constructor(
-        IPoolManager _poolManager,
-        Currency _numeraire,
-        address _owner,
-        address _router,
-        uint256 _minOrderUsd,
-        uint8 _assetPrecision
-    ) BaseHook(_poolManager) EIP712("AsyncSwap", "1") {
-        if (Currency.unwrap(_numeraire).code.length == 0) revert InvalidNumeraire();
-        if (_owner == address(0) || _router == address(0)) revert ZeroAddress();
-        uint8 decimals = IERC20Metadata(Currency.unwrap(_numeraire)).decimals();
-        // 10^19 is the largest power of ten a uint64 cap holds.
-        if (decimals == 0 || decimals > 20) revert UnsupportedNumeraireDecimals();
-        numeraire = _numeraire;
-        router = _router;
-        minOrder = _minOrderUsd * 10 ** decimals;
-        priorityFeeCap = uint64(10 ** (decimals - 1));
-        assetPrecision = _assetPrecision;
-        owner = _owner;
-        feeVault = new FeeVault(_poolManager);
-        emit OwnershipTransferred(address(0), _owner);
-    }
+    // ------------------------------------------------------------------ makers
 
-    /// @notice Start a two-step ownership transfer. The deployer (or a factory) should call this after
-    ///         deployment to hand control to the intended fee recipient / governance address, which
-    ///         then calls `acceptOwnership`.
-    /// @dev    The role carries every fee left in `feeVault` and every stray balance `sweep` could recover: the
-    ///         successor can collect them the moment it accepts, and nothing here settles them first. An outgoing
-    ///         owner who means to keep fees earned so far should `feeVault.collectMany` every fee-bearing currency
-    ///         and `sweep` stray balances before nominating; fees that accrue while the transfer is pending go to the
-    ///         successor.
-    function transferOwnership(address newOwner) external onlyOwner {
-        if (newOwner == address(0)) revert ZeroAddress();
-        pendingOwner = newOwner;
-        emit OwnershipTransferStarted(owner, newOwner);
-    }
-
-    /// @notice Complete a two-step ownership transfer. Only the nominated `pendingOwner` may call.
-    function acceptOwnership() external {
-        if (msg.sender != pendingOwner) revert NotOwner();
-        emit OwnershipTransferred(owner, msg.sender);
-        owner = msg.sender;
-        pendingOwner = address(0);
-    }
-
-    /// @notice Sweep an accumulated balance of `currency` held by this hook to `to`.
-    /// @dev    Between transactions the hook's raw balance holds only stranded funds or donations;
-    ///         fees belong to feeVault. Maker input is escrowed as ERC-6909
-    ///         claims in the PoolManager, and the transient native-deposit ledger is cleared at the
-    ///         end of every tx, so no per-order escrow lives in the hook's balance across calls.
-    function sweep(Currency currency, address to) external onlyOwner {
-        if (to == address(0)) revert ZeroAddress();
-        uint256 amount = currency.balanceOfSelf();
-        currency.transfer(to, amount);
-        emit Swept(currency, to, amount);
-    }
-
-    /// @inheritdoc BaseHook
-    /// @dev Pool rules live in `MultiAsset.initialize`: a pool pairs the numeraire, or both its tokens already have a
-    ///      numeraire pool here. No order check reads the pool price, so the initializer's price cannot block orders.
-    function _beforeInitialize(address, PoolKey calldata key, uint160) internal virtual override returns (bytes4) {
-        MultiAsset.initialize(
-            asyncOrders,
-            priceBooks[key.toId()],
-            key,
-            MultiAsset.PoolConfig(poolManager, numeraire, address(feeVault), minOrder, priorityFeeCap, assetPrecision)
-        );
-        return this.beforeInitialize.selector;
-    }
-
-    /// @inheritdoc BaseHook
-    function getHookPermissions() public pure override returns (Hooks.Permissions memory) {
-        return Hooks.Permissions({
-            beforeInitialize: true, // true
-            afterInitialize: false,
-            beforeAddLiquidity: true, // true
-            afterAddLiquidity: false,
-            beforeRemoveLiquidity: false,
-            afterRemoveLiquidity: false,
-            beforeSwap: true, // true
-            afterSwap: false,
-            beforeDonate: false,
-            afterDonate: false,
-            beforeSwapReturnDelta: true, // true
-            afterSwapReturnDelta: false,
-            afterAddLiquidityReturnDelta: false,
-            afterRemoveLiquidityReturnDelta: false
-        });
-    }
-
-    /// @inheritdoc BaseHook
-    function _beforeAddLiquidity(address, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
-        internal
-        pure
-        override
-        returns (bytes4)
-    {
-        // LP positions supply the inventory used by the guarded order-fill path below.
-        return this.beforeAddLiquidity.selector;
-    }
-
-    /// @notice Read an order's currently-open input amount. Returns 0 if the order does not exist.
-    function asyncOrder(PoolId poolId, bytes32 orderId) external view returns (uint256 amountIn) {
-        (amountIn,) = asyncOrderInfo(poolId, orderId);
-    }
-
-    /// @dev The three storage words of the order's record (`AsyncFiller.OrderInfo`), or zeros once it is closed. A swept
-    ///      order is closed: its record is only the maker's receipt for `claimSwept`.
-    function _liveOrder(PoolId poolId, bytes32 orderId)
-        private
-        view
-        returns (uint256 terms, uint256 amounts, uint256 queue)
-    {
-        return LevelSweep.liveOrder(asyncOrders[poolId], priceBooks[poolId], orderId);
-    }
-
-    /// @notice Read both legs of an open order. Returns (0, 0) if the order does not exist.
-    function asyncOrderInfo(PoolId poolId, bytes32 orderId)
-        public
-        view
-        returns (uint256 amountIn, uint256 amountOutMin)
-    {
-        (, uint256 amounts,) = _liveOrder(poolId, orderId);
-        return (uint128(amounts), amounts >> 128);
-    }
-
-    /// @notice The priority bid an order escrowed when it was created.
-    function asyncOrderPriorityFee(PoolId poolId, bytes32 orderId) external view returns (uint256) {
-        (,, uint256 queue) = _liveOrder(poolId, orderId);
-        return uint64(queue >> 64);
-    }
-
-    /// @notice The least asset amount an order on this pool may trade (0 if not initialized).
-    function minAssetAmount(PoolId poolId) external view returns (uint256) {
-        return priceBooks[poolId].minAssetAmount;
-    }
-
-    /// @notice Return the best live limit order for a pool side. `isBuy` is true
-    ///         when the maker escrows the pool numeraire to buy the other asset.
-    ///         `priceKey` is a WAD-scaled raw-amount ratio for sorting within this pool,
-    ///         not a human-readable price. Equal-price orders queue by bid, then submission order.
-    function bestOrder(PoolId poolId, bool isBuy)
+    /// @notice Deposit `amountIn` of `input` and offer it for `amountOut` of `output`. Needs an approval to this contract.
+    function place(Currency input, Currency output, uint256 amountIn, uint256 amountOut)
         external
-        view
-        returns (bool found, uint128 priceKey, bytes32 orderId, address maker)
+        returns (Order memory order)
     {
-        return AsyncMatching.bestOrder(asyncOrders[poolId], priceBooks[poolId], isBuy);
+        order = _open(msg.sender, input, output, amountIn, amountOut);
+        _run(Action.Place, abi.encode(msg.sender, input, amountIn));
     }
 
-    /// @notice Return the first and last order under the pool's configured ordering mode, plus count.
-    function orderBookLevel(PoolId poolId, bool isBuy, uint128 priceKey)
+    /// @notice Take back everything still unfilled. Owner only.
+    function cancel(Order calldata order) external {
+        if (msg.sender != order.owner) revert NotOrderOwner();
+        bytes32 id = orderId(order);
+        uint256 amount = remaining[id];
+        if (amount == 0) revert OrderClosed();
+        delete remaining[id];
+        emit OrderCancelled(id, amount);
+        _run(Action.Cancel, abi.encode(order.owner, order.input, amount));
+    }
+
+    // ----------------------------------------------------------------- fillers
+
+    /// @notice Buy up to `amount` of the order's input at its price. Pays less if less is left, so a race is not a revert.
+    /// @param data If not empty, the caller gets the input first and `IFiller.onFill` runs before the output is pulled:
+    ///             it can sell the input anywhere, or fill an opposite order, to raise the payment.
+    /// @return amountIn  Input bought, before the fee.
+    /// @return amountOut Output paid, from the caller's approval to this contract.
+    function fill(Order calldata order, uint256 amount, bytes calldata data)
         external
-        view
-        returns (bytes32 head, bytes32 tail, uint32 count)
+        returns (uint256 amountIn, uint256 amountOut)
     {
-        return AsyncFiller.level(priceBooks[poolId], isBuy, priceKey);
+        bytes32 id = orderId(order);
+        uint256 left = remaining[id];
+        if (left == 0) revert OrderClosed();
+        amountIn = Math.min(amount, left);
+        if (amountIn == 0) revert ZeroAmount();
+        // Rounded up, so the maker never gets less than their price.
+        amountOut = Math.ceilDiv(amountIn * order.amountOut, order.amountIn);
+        remaining[id] = left - amountIn;
+        emit OrderFilled(id, msg.sender, amountIn, amountOut);
+        _run(Action.Fill, abi.encode(order, msg.sender, amountIn, amountOut, data));
     }
 
-    /// @notice Read one live order: its terms, price key, queue position (`sequence`) and bid.
-    function orderBookOrder(PoolId poolId, bytes32 orderId)
+    // -------------------------------------------------------------------- fees
+
+    /// @notice Send a token's fees to `feeRecipient`. Anyone can call it.
+    function collect(Currency currency) external {
+        uint256 amount = fees[currency];
+        delete fees[currency];
+        _run(Action.Collect, abi.encode(feeRecipient, currency, amount));
+    }
+
+    // ------------------------------------------------------------- Uniswap hook
+
+    /// @notice Turns an exact-input swap carrying hook data into an order for the owner named in it.
+    function beforeSwap(address, PoolKey calldata key, SwapParams calldata params, bytes calldata hookData)
         external
-        view
-        returns (
-            address maker,
-            uint256 amountIn,
-            uint256 amountOutMin,
-            uint128 priceKey,
-            bool isBuy,
-            uint64 sequence,
-            uint64 priorityFee
-        )
-    {
-        (uint256 terms, uint256 amounts, uint256 queue) = _liveOrder(poolId, orderId);
-        maker = address(uint160(terms));
-        (amountIn, amountOutMin) = (uint128(amounts), amounts >> 128);
-        priceKey = uint24(queue >> 128);
-        isBuy = uint8(terms >> 240) != 0;
-        (sequence, priorityFee) = (uint64(queue), uint64(queue >> 64));
-    }
-
-    /// @notice Immutable incarnation of a live order, used to bind cancellation signatures.
-    function orderCreatedSequence(PoolId poolId, bytes32 id) external view returns (uint64) {
-        (uint256 terms,,) = _liveOrder(poolId, id);
-        return uint48(terms >> 160);
-    }
-
-    /// @notice How many times the order has been repriced: a signed `UpdatePrice` commits to it.
-    function orderReprices(PoolId poolId, bytes32 id) external view returns (uint32) {
-        (uint256 terms,,) = _liveOrder(poolId, id);
-        return uint32(terms >> 208);
-    }
-
-    function isExecutor(PoolId poolId, address maker, address executor) external view returns (bool) {
-        return asyncOrders[poolId].isExecutor[maker][executor];
-    }
-
-    function calculateHookFee(uint256) public pure returns (uint256) {
-        return 0;
-    }
-
-    /// @notice Surcharge a filler pays on top of the maker's minimum: none. The 0.02% trade fee comes
-    ///         out of what each side receives instead (`AsyncFiller.tradeFee`).
-    function calculatePoolFee(uint24, uint256) public pure virtual returns (uint256) {
-        return 0;
-    }
-
-    /// @notice Fill `order` in full. Must be called from an authorized executor (router) that has
-    ///         already paid the filler's gross output within the same unlock: for ERC20 output via
-    ///         `PoolManager.settleFor(hook)`, for native output by sending ETH to this hook.
-    /// @param  data abi.encode(filler) — the address that should receive the maker's input.
-    function executeOrder(AsyncOrder calldata order, bytes calldata data) external {
-        PoolId poolId = order.key.toId();
-        address filler = abi.decode(data, (address));
-        bytes32 id = order.orderId();
-
-        // Native-output settlement may only consume ETH that the filler deposited
-        // in this tx (via the Router's pre-unlock forward). Stranded balance is
-        // not drawable. Decrement the per-tx ledger to amountOutMin's worth.
-        Currency output = order.zeroForOne ? order.key.currency1 : order.key.currency0;
-        if (output.isAddressZero()) {
-            uint256 pending;
-            assembly ("memory-safe") { pending := tload(PENDING_NATIVE_DEPOSIT_SLOT) }
-            uint256 amountOutMin = asyncOrders[poolId].orders[id].amountOutMin;
-            amountOutMin += calculatePoolFee(order.key.fee, amountOutMin);
-            if (pending < amountOutMin) revert UnaccountedNativeOutput();
-            assembly ("memory-safe") {
-                tstore(PENDING_NATIVE_DEPOSIT_SLOT, sub(pending, amountOutMin))
-            }
-        }
-        AsyncFiller.State storage state = asyncOrders[poolId];
-        // A plain fill cannot skip a live auction premium; flash fills pay it through the Router.
-        DutchAuction.requireNoPremium(state, auctions, id);
-        uint256 fee = calculatePoolFee(order.key.fee, state.orders[id].amountOutMin);
-        AsyncMatching.fill(
-            state,
-            priceBooks[poolId],
-            AsyncMatching.FillParams({
-                order: order,
-                id: id,
-                hook: address(this),
-                executor: msg.sender,
-                filler: filler,
-                feeVault: address(feeVault),
-                fee: fee
-            })
-        );
-    }
-
-    /// @notice The hook's side of a Router flash fill, run by `MultiAsset.run`. `args` is
-    ///         `abi.encode(uint8 op, AsyncOrder order, address filler)`: op 0 closes the order and credits its input,
-    ///         less the trade fee, to `filler` as claims; 1 pays the maker of that open flash fill from the output claims
-    ///         the Router has transferred here; 2 is a full fill paid in claims. Router only.
-    function flashFill(bytes calldata args) external returns (uint256, uint256) {
-        if (msg.sender != router) revert NotTrustedRouter();
-        PoolId poolId;
-        assembly ("memory-safe") {
-            // `order.key` is the five words after `op`; a PoolId is keccak256 of the encoded key.
-            let ptr := mload(0x40)
-            calldatacopy(ptr, add(args.offset, 0x20), 0xa0)
-            poolId := keccak256(ptr, 0xa0)
-        }
-        return MultiAsset.run(asyncOrders[poolId], priceBooks[poolId], args, msg.sender);
-    }
-
-    /// @notice Match the order just created by the current Router unlock callback.
-    /// @dev The Router calls this only after settling the maker's input. The transient hand-off
-    ///      prevents stale order ids or a different executor from triggering a match.
-    function matchNewOrder(AsyncOrder calldata order) external returns (uint8 matched) {
-        PoolId poolId = order.key.toId();
-        bytes32 id;
-        address executor;
-        assembly ("memory-safe") {
-            id := tload(PENDING_MATCH_ID_SLOT)
-            executor := tload(PENDING_MATCH_EXECUTOR_SLOT)
-            tstore(PENDING_MATCH_ID_SLOT, 0)
-            tstore(PENDING_MATCH_EXECUTOR_SLOT, 0)
-        }
-        if (id == bytes32(0) || msg.sender != executor) revert AsyncFiller.NotAuthorizedExecutor();
-        return IncomingMatching.matchNewOrder(asyncOrders[poolId], priceBooks[poolId], order, id);
-    }
-
-    /// @notice Permissionless executor entry for retrying a resting order against current pool LPs.
-    /// @dev Must run inside PoolManager.unlock. Router calls this after validating the request path.
-    function tryFillOrderFromPoolLiquidity(AsyncOrder calldata order) external returns (bool filled) {
-        PoolId poolId = order.key.toId();
-        if (!asyncOrders[poolId].isExecutor[order.owner][msg.sender]) {
-            revert AsyncFiller.NotAuthorizedExecutor();
-        }
-        bytes32 id = order.orderId();
-        if (asyncOrders[poolId].orders[id].amountIn == 0) revert AsyncFiller.OrderNotFound();
-        try this.fillOrderFromPoolLiquidity(order, id, 0) {
-            return true;
-        } catch (bytes memory reason) {
-            TokenTransfers.bubbleUnsupported(reason);
-            return false;
-        }
-    }
-
-    /// @dev The self-call boundary makes a failed AMM attempt atomic while preserving the resting
-    ///      order. PoolManager skips hook callbacks when the hook itself is the swap caller, so this
-    ///      swap does not create an order.
-    ///      `sqrtPriceLimitX96` is a price the swap may not cross (0 for none). Without one the whole order
-    ///      fills or the call reverts; with one the pool may fill part and leave the rest on the book.
-    function fillOrderFromPoolLiquidity(AsyncOrder calldata order, bytes32 id, uint160 sqrtPriceLimitX96) external {
-        if (msg.sender != address(this)) revert NotSelf();
-        PoolId poolId = order.key.toId();
-        AsyncMatching.fillFromPoolLiquidity(
-            asyncOrders[poolId], priceBooks[poolId], order.key, id, address(this), sqrtPriceLimitX96
-        );
-    }
-
-    /// @notice Permissionlessly continue a crossed book inside a PoolManager unlock.
-    /// @dev The Router exposes the unlock wrapper; each call processes at most eight pairs.
-    function matchBook(PoolKey calldata key, uint8 maxMatches) external returns (uint8 matched) {
-        PoolId poolId = key.toId();
-        // An arrival may be staged or indexed while input and bid are being paid. Both forms
-        // wait until the Router hands the fully funded order to `matchNewOrder`.
-        bytes32 pending;
-        assembly ("memory-safe") {
-            pending := tload(PENDING_MATCH_ID_SLOT)
-        }
-        if (
-            pending != bytes32(0)
-                && (asyncOrders[poolId].orders[pending].amountIn != 0 || IncomingMatching.pending(poolId))
-        ) return 0;
-        return AsyncMatching.matchBook(asyncOrders[poolId], priceBooks[poolId], key, maxMatches);
-    }
-
-    /// @notice Pay the makers of orders that a level sweep filled: each gets its minimum output, less the 0.02% trade
-    ///         fee, as PoolManager claims. Anyone may call it, for any makers; ids that are not swept are skipped.
-    function claimSwept(PoolKey calldata key, bytes32[] calldata ids) external {
-        PoolId poolId = key.toId();
-        LevelSweep.claim(asyncOrders[poolId], priceBooks[poolId], key, ids);
-    }
-
-    /// @notice Maker updates the limit price of an unfilled order. Direct call from the maker —
-    ///         pure state mutation, no PM interaction, so no unlock or router needed.
-    function updatePrice(AsyncOrder calldata order, uint256 newAmountOutMin) external {
-        PoolId poolId = order.key.toId();
-        bytes32 id = order.orderId();
-        AsyncMatching.updatePrice(
-            asyncOrders[poolId],
-            priceBooks[poolId],
-            AsyncMatching.UpdateParams({order: order, id: id, newAmountOutMin: newAmountOutMin, caller: msg.sender})
-        );
-    }
-
-    /// @notice Maker starts a Dutch auction. The order stays at its minimum output (the floor); flash fillers pay a
-    ///         premium that starts at `startAmountOutMin - floor` and falls to zero over `duration` blocks.
-    function startAuction(AsyncOrder calldata order, uint256 startAmountOutMin, uint32 duration) external {
-        DutchAuction.start(asyncOrders, priceBooks, auctions, order, startAmountOutMin, duration, msg.sender);
-    }
-
-    /// @notice The auction premium a flash filler pays on top of the order's minimum output now; zero for none.
-    function auctionPremium(AsyncOrder calldata order) external view returns (uint256) {
-        return DutchAuction.premium(asyncOrders, priceBooks, auctions, order);
-    }
-
-    event AsyncOrderPriorityFeeUpdated(
-        PoolId indexed poolId, bytes32 indexed orderId, uint256 addedFee, uint256 newPriorityFee
-    );
-
-    /// @notice Increase an existing bid through the maker-authenticating Router inside an unlock.
-    /// @dev The Router must settle the additional numeraire debt before the unlock ends.
-    function topUpPriorityFee(AsyncOrder calldata order, uint256 addedFee) external {
-        if (msg.sender != router) revert NotTrustedRouter();
-        PoolId poolId = order.key.toId();
-        PriorityFeeUpdates.topUp(asyncOrders[poolId], priceBooks[poolId], poolId, order.orderId(), addedFee);
-    }
-
-    /// @notice Maker cancels an unfilled order. Must be called via an authorized executor inside
-    ///         an `IPoolManager.unlock` context. The executor must have asserted maker identity.
-    /// @dev The trusted Router needs no grant: it cancels only for `order.owner` or with the owner's signature,
-    ///      and a cancel only returns input to the owner, so revoking the Router never traps a maker's orders.
-    function cancelOrder(AsyncOrder calldata order) external {
-        PoolId poolId = order.key.toId();
-        bytes32 id = order.orderId();
-        AsyncMatching.cancel(
-            asyncOrders[poolId],
-            priceBooks[poolId],
-            AsyncMatching.CancelParams({
-                order: order, id: id, hook: address(this), executor: msg.sender == router ? order.owner : msg.sender
-            })
-        );
-    }
-
-    /// @inheritdoc BaseHook
-    function _beforeSwap(address sender, PoolKey calldata key, SwapParams calldata params, bytes calldata hookParams)
-        internal
-        override
         returns (bytes4, BeforeSwapDelta, uint24)
     {
-        if (params.amountSpecified > 0) revert ExactInputOnly();
+        if (msg.sender != address(poolManager)) revert NotPoolManager();
+        if (hookData.length == 0) return (IHooks.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
+        if (params.amountSpecified >= 0) revert ExactInputOnly();
 
-        PoolId poolId = key.toId();
-        uint256 amountTaken = uint256(-params.amountSpecified);
-        UserParams memory hookData = abi.decode(hookParams, (UserParams));
-        // Only the Router opens orders: it settles the input and hands the order to `matchNewOrder` in the same
-        // unlock, which clears the pending-match id. Then bind the declared executor to the actual swap caller so
-        // nobody can open orders attributed to a maker through an executor they do not control.
-        if (sender != router) revert NotTrustedRouter();
-        if (sender != hookData.executor) revert AsyncFiller.NotAuthorizedExecutor();
+        uint256 amountIn = uint256(-params.amountSpecified);
+        (address owner, uint256 amountOut) = abi.decode(hookData, (address, uint256));
+        (Currency input, Currency output) =
+            params.zeroForOne ? (key.currency0, key.currency1) : (key.currency1, key.currency0);
+        _open(owner, input, output, amountIn, amountOut);
 
-        Currency specified = params.zeroForOne ? key.currency0 : key.currency1;
-
-        // Escrow the entire deposit; fees are earned only on successful fill.
-        specified.take(poolManager, address(this), amountTaken, true);
-        _createOrder(key, params.zeroForOne, amountTaken, hookData);
-
-        if (specified == key.currency0) {
-            emit HookSwap(PoolId.unwrap(poolId), sender, amountTaken.toInt128(), 0, 0, 0);
-        } else {
-            emit HookSwap(PoolId.unwrap(poolId), sender, 0, amountTaken.toInt128(), 0, 0);
-        }
-
-        BeforeSwapDelta beforeSwapDelta = toBeforeSwapDelta(int128(-params.amountSpecified), 0);
-        return (BaseHook.beforeSwap.selector, beforeSwapDelta, 0);
+        // Take the whole input, so nothing reaches the pool. The swapper owes it to the PoolManager.
+        poolManager.mint(address(this), input.toId(), amountIn);
+        return (IHooks.beforeSwap.selector, toBeforeSwapDelta(int128(uint128(amountIn)), 0), 0);
     }
 
-    /// @dev Whether `input` is the pool's quote side: the numeraire, or `currency1` on a pool without it
-    ///      (`MultiAsset.initialize`). An order paying the quote side is a bid.
-    function _paysQuote(PoolKey calldata key, bool zeroForOne) private view returns (bool) {
-        return zeroForOne == (key.currency0 == numeraire);
+    // ---------------------------------------------------------------- internals
+
+    function orderId(Order memory order) public pure returns (bytes32) {
+        return keccak256(abi.encode(order));
     }
 
-    /// @dev Extracted to keep `_beforeSwap` stack-shallow.
-    function _createOrder(PoolKey calldata key, bool zeroForOne, uint256 amountIn, UserParams memory hookData) private {
-        PoolId poolId = key.toId();
-        AsyncFiller.State storage state = asyncOrders[poolId];
-
-        // executor must already be authorised by the user — no implicit grant via hookData.
-        if (!state.isExecutor[hookData.user][hookData.executor]) revert AsyncFiller.NotAuthorizedExecutor();
-        if (amountIn == 0 || hookData.amountOutMin == 0) revert AsyncFiller.ZeroAmount();
-
-        // Contract-assigned salt — derived from immutable order params + block context
-        // so the maker doesn't need to pick a nonce. The orderId preimage MUST match
-        // `AsyncOrderLibrary.orderId` (chainId, poolId, owner, zeroForOne, salt), since
-        // the cancel/updatePrice/fill paths recompute the id via the library.
-        bytes32 salt = keccak256(
-            abi.encode(
-                block.timestamp,
-                block.number,
-                msg.sender,
-                hookData.user,
-                amountIn,
-                hookData.amountOutMin,
-                hookData.priorityFee
-            )
-        );
-        bytes32 id = AsyncOrderLibrary.hashId(PoolId.unwrap(poolId), hookData.user, zeroForOne, salt);
-        // Collision walk: the same maker submitting identical (amountIn, amountOutMin) twice
-        // in one block lands on the same salt. Re-hash with an attempt counter until the
-        // slot is free. The caller pays the extra gas.
-        while (state.orders[id].amountIn != 0) {
-            salt = keccak256(abi.encode(salt));
-            id = AsyncOrderLibrary.hashId(PoolId.unwrap(poolId), hookData.user, zeroForOne, salt);
-        }
-
-        IncomingMatching.stage(
-            state,
-            priceBooks[poolId],
-            AsyncFiller.NewOrder({
-                id: id,
-                owner: hookData.user,
-                amountIn: amountIn,
-                amountOutMin: hookData.amountOutMin,
-                isBuy: _paysQuote(key, zeroForOne),
-                zeroForOne: zeroForOne,
-                priorityFee: hookData.priorityFee,
-                poolId: poolId
-            })
-        );
-        assembly ("memory-safe") {
-            tstore(PENDING_MATCH_ID_SLOT, id)
-            tstore(PENDING_MATCH_EXECUTOR_SLOT, mload(add(hookData, 0x20)))
-        }
-        emit AsyncFiller.AsyncOrderCreated(poolId, id, hookData.user, zeroForOne, amountIn, hookData.amountOutMin, salt);
-    }
-
-    /// @dev Revoking the Router would strand the maker's live orders: Router.cancelOrder, cancelWithSig,
-    ///      fillOrder and fillFromPoolLiquidity all need the grant, and an EOA can't cancel from its own
-    ///      unlock. So the trusted Router can never be revoked; any other executor can.
-    error CannotRevokeTrustedRouter();
-
-    /// @notice Maker explicitly authorises an executor (typically the Router) to submit
-    ///         and fill orders on their behalf. Without this grant, `_createOrder` reverts
-    ///         on the maker's first swap. Pass `allow = false` to revoke an executor.
-    function setExecutor(PoolId poolId, address executor, bool allow) external {
-        // protect user from stalling the protocol;
-        bool isTrustedRouter = executor == router;
-        if (isTrustedRouter && !allow) revert CannotRevokeTrustedRouter();
-        asyncOrders[poolId].isExecutor[msg.sender][executor] = allow;
-        emit ExecutorSet(poolId, msg.sender, executor, allow);
-    }
-
-    /// @notice Signed `setExecutor`: anyone may submit the maker's EIP-712 `SetExecutor` grant.
-    ///         Lets a relayer authorize the Router before the maker's first gasless order on a pool.
-    function setExecutorWithSig(
-        PoolKey calldata key,
-        address maker,
-        address executor,
-        bool allow,
-        uint256 nonce,
-        uint256 deadline,
-        bytes calldata signature
-    ) external {
-        _verify(
-            maker,
-            OrderSignatures.hashSetExecutor(key, maker, executor, allow, nonce, deadline),
-            nonce,
-            deadline,
-            signature
-        );
-        if (executor == router && !allow) revert CannotRevokeTrustedRouter();
-        PoolId poolId = key.toId();
-        asyncOrders[poolId].isExecutor[maker][executor] = allow;
-        emit ExecutorSet(poolId, maker, executor, allow);
-    }
-
-    /// @notice Signed `updatePrice`: anyone may submit the maker's EIP-712 `UpdatePrice` message.
-    /// @param amountIn The order's input the maker signed against. If matches have since shrunk the order, the
-    ///        signed price applies to the remainder: its minimum is `newAmountOutMin` scaled down, rounded up.
-    function updatePriceWithSig(
-        AsyncOrder calldata order,
-        uint256 amountIn,
-        uint256 newAmountOutMin,
-        uint256 nonce,
-        uint256 deadline,
-        bytes calldata signature
-    ) external {
-        PoolId poolId = order.key.toId();
-        bytes32 id = order.orderId();
-        newAmountOutMin = _verifyReprice(order, id, amountIn, newAmountOutMin, nonce, deadline, signature);
-        AsyncMatching.updatePrice(
-            asyncOrders[poolId],
-            priceBooks[poolId],
-            AsyncMatching.UpdateParams({order: order, id: id, newAmountOutMin: newAmountOutMin, caller: order.owner})
-        );
-    }
-
-    /// @dev Verifies a signed `UpdatePrice` against the order's creation sequence and reprice count, and returns
-    ///      its minimum for the order's live input: orders only shrink, so a live input above the signed one means
-    ///      the signature was for another order, and a smaller one gets the signed price, rounded up.
-    function _verifyReprice(
-        AsyncOrder calldata order,
-        bytes32 id,
-        uint256 amountIn,
-        uint256 newAmountOutMin,
-        uint256 nonce,
-        uint256 deadline,
-        bytes calldata signature
-    ) private returns (uint256) {
-        AsyncFiller.OrderInfo storage info = asyncOrders[order.key.toId()].orders[id];
-        _verify(
-            order.owner,
-            OrderSignatures.hashUpdatePrice(
-                order, id, amountIn, newAmountOutMin, info.createdSequence, info.reprices, nonce, deadline
-            ),
-            nonce,
-            deadline,
-            signature
-        );
-        uint256 liveIn = info.amountIn;
-        if (liveIn > amountIn) revert InvalidSignature();
-        return liveIn == amountIn ? newAmountOutMin : (newAmountOutMin * liveIn + amountIn - 1) / amountIn;
-    }
-
-    /// @notice Revoke a signed action before a relayer submits it.
-    function invalidateNonce(uint256 nonce) external {
-        _useNonce(msg.sender, nonce);
-    }
-
-    /// @notice Burns `maker`'s nonce for a signature the Router verified itself (`cancelWithSig`).
-    ///         Every maker signature shares this one nonce space, so `invalidateNonce` revokes those
-    ///         signatures too, and only the trusted Router may burn one: any other executor could
-    ///         void the maker's signed actions on every pool.
-    ///         The Router needs no grant here, so a maker who revoked it can still cancel by signature.
-    function useNonce(address maker, uint256 nonce) external {
-        if (msg.sender != router) revert AsyncFiller.NotAuthorizedExecutor();
-        _useNonce(maker, nonce);
-    }
-
-    /// @notice EIP-712 domain separator for this hook's signed actions.
-    // solhint-disable-next-line func-name-mixedcase
-    function DOMAIN_SEPARATOR() external view returns (bytes32) {
-        return _domainSeparatorV4();
-    }
-
-    /// @dev Checks deadline, burns the nonce, then validates an EOA or ERC-1271 signature.
-    function _verify(address maker, bytes32 structHash, uint256 nonce, uint256 deadline, bytes calldata signature)
+    /// @dev PoolManager deltas are int128, so amounts must fit in 127 bits.
+    function _open(address owner, Currency input, Currency output, uint256 amountIn, uint256 amountOut)
         private
+        returns (Order memory order)
     {
-        if (block.timestamp > deadline) revert SignatureExpired();
-        _useNonce(maker, nonce);
-        if (!SignatureChecker.isValidSignatureNow(maker, _hashTypedDataV4(structHash), signature)) {
-            revert InvalidSignature();
+        if (amountIn == 0 || amountOut == 0) revert ZeroAmount();
+        if (Math.max(amountIn, amountOut) > uint128(type(int128).max)) revert AmountTooLarge();
+        if (owner == address(0)) revert ZeroAddress();
+        if (input.isAddressZero() || output.isAddressZero()) revert NativeNotSupported();
+        order = Order(owner, input, output, uint128(amountIn), uint128(amountOut), ++orderCount);
+        bytes32 id = orderId(order);
+        remaining[id] = amountIn;
+        emit OrderPlaced(id, owner, input, output, order.amountIn, order.amountOut, order.nonce);
+    }
+
+    /// @dev Inside someone else's unlock (a filler's callback filling a second order) the work runs directly: each action
+    ///      leaves this contract owing nothing, or the outer unlock reverts.
+    function _run(Action action, bytes memory args) private {
+        if (poolManager.isUnlocked()) _execute(action, args);
+        else poolManager.unlock(abi.encode(action, args));
+    }
+
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        if (msg.sender != address(poolManager)) revert NotPoolManager();
+        (Action action, bytes memory args) = abi.decode(data, (Action, bytes));
+        _execute(action, args);
+        return "";
+    }
+
+    function _execute(Action action, bytes memory args) private {
+        if (action == Action.Fill) return _settleFill(args);
+        (address account, Currency currency, uint256 amount) = abi.decode(args, (address, Currency, uint256));
+        if (action == Action.Place) {
+            _pull(currency, account, amount);
+            poolManager.mint(address(this), currency.toId(), amount);
+        } else {
+            poolManager.burn(address(this), currency.toId(), amount);
+            poolManager.take(currency, account, amount);
         }
     }
 
-    function _useNonce(address maker, uint256 nonce) private {
-        if (nonceUsed[maker][nonce]) revert NonceAlreadyUsed();
-        nonceUsed[maker][nonce] = true;
-        emit NonceInvalidated(maker, nonce);
+    function _settleFill(bytes memory args) private {
+        (Order memory order, address filler, uint256 amountIn, uint256 amountOut, bytes memory data) =
+            abi.decode(args, (Order, address, uint256, uint256, bytes));
+
+        // Input to the filler. Its fee stays here as claims.
+        uint256 received = amountIn - _accrueFee(order.input, amountIn);
+        poolManager.burn(address(this), order.input.toId(), received);
+        poolManager.take(order.input, filler, received);
+
+        if (data.length != 0) IFiller(filler).onFill(order, received, amountOut, data);
+
+        // Output to the maker, less the fee.
+        _pull(order.output, filler, amountOut);
+        uint256 fee = _accrueFee(order.output, amountOut);
+        poolManager.mint(address(this), order.output.toId(), fee);
+        poolManager.take(order.output, order.owner, amountOut - fee);
     }
 
-    /// @notice Accept ETH transfers. The Router (or any caller paying for a native-output
-    /// fill) forwards `msg.value` to the hook before triggering `executeOrder`. The hook
-    /// records the deposit on a transient slot so `executeOrder` settles only against the
-    /// filler's same-transaction deposit. ETH sent without a follow-up `executeOrder` stays
-    /// in the hook balance and is recoverable only through `sweep`.
-    receive() external payable {
-        assembly ("memory-safe") {
-            let cur := tload(PENDING_NATIVE_DEPOSIT_SLOT)
-            tstore(PENDING_NATIVE_DEPOSIT_SLOT, add(cur, callvalue()))
-        }
+    function _accrueFee(Currency currency, uint256 amount) private returns (uint256 fee) {
+        fee = Math.ceilDiv(amount * FEE_BPS, 10_000);
+        fees[currency] += fee;
+    }
+
+    /// @dev Credit this contract with `amount` pulled from `from`. A token that delivers less leaves a debt, which reverts.
+    function _pull(Currency currency, address from, uint256 amount) private {
+        poolManager.sync(currency);
+        IERC20(Currency.unwrap(currency)).safeTransferFrom(from, address(poolManager), amount);
+        poolManager.settle();
     }
 }

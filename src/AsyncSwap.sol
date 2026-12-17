@@ -59,7 +59,7 @@ contract AsyncSwap is IUnlockCallback {
     using TransientStateLibrary for IPoolManager;
 
     /// @notice Fee on what each side receives: 0.02%, rounded up.
-    uint256 public constant FEE_BPS = 2;
+    uint256 public constant FEE_BPS = Book.FEE_BPS;
     /// @notice The most prices one trade goes through. It stops there, so cheap orders at many prices can't make it run
     ///         out of gas. Trade again to continue.
     uint256 public constant MAX_LEVELS = 256;
@@ -77,6 +77,7 @@ contract AsyncSwap is IUnlockCallback {
     /// @notice Fees waiting for `collect`.
     mapping(Currency => uint256) public fees;
 
+    event MinimumSet(Currency indexed currency, uint256 amount);
     event OrderPlaced(bytes32 indexed id, address indexed owner, Order order);
     event OrderCancelled(bytes32 indexed id, uint256 amount);
     /// @notice `proceeds` is before the fee.
@@ -93,8 +94,10 @@ contract AsyncSwap is IUnlockCallback {
     );
 
     error OrderTooSmall();
+    error WrongAmountArrived();
     error AmountTooLarge();
     error ZeroAddress();
+    error SameCurrency();
     error WrongValue();
     error RefundFailed();
     error ExactInputOnly();
@@ -109,6 +112,7 @@ contract AsyncSwap is IUnlockCallback {
         feeRecipient = _feeRecipient;
         for (uint256 i; i < minimums.length; ++i) {
             minimum[minimums[i].currency] = minimums[i].amount;
+            emit MinimumSet(minimums[i].currency, minimums[i].amount);
         }
         Hooks.Permissions memory permissions;
         permissions.beforeSwap = true;
@@ -253,8 +257,8 @@ contract AsyncSwap is IUnlockCallback {
     /// @notice What is left of an order, and the proceeds waiting to be claimed, after the fee.
     function status(Order calldata order) external view returns (uint256 left, uint256 claimable) {
         uint256 sold = _sold(order);
-        uint256 proceeds = _convert(!order.isBuy, sold, order.price, Math.Rounding.Floor);
-        return (order.amount - sold, _afterFee(proceeds) - _afterFee(_claimed[orderId(order)] - 1));
+        uint256 proceeds = Book.convert(!order.isBuy, sold, order.price, Math.Rounding.Floor);
+        return (order.amount - sold, Book.afterFee(proceeds) - Book.afterFee(_claimed[orderId(order)] - 1));
     }
 
     /// @notice The best price among `isBuy` orders and how much waits there. Zeros if there are none.
@@ -282,7 +286,7 @@ contract AsyncSwap is IUnlockCallback {
     function _place(Order memory order) private returns (uint256 received, uint256 returned) {
         if (order.owner == address(0)) revert ZeroAddress();
         uint32 slot = Book.toSlot(order.isBuy, order.price);
-        _toAmount(_convert(!order.isBuy, order.amount, order.price, Math.Rounding.Ceil));
+        _toAmount(Book.convert(!order.isBuy, order.amount, order.price, Math.Rounding.Ceil));
 
         uint256 paid;
         bool stopped;
@@ -304,7 +308,7 @@ contract AsyncSwap is IUnlockCallback {
     /// @dev `left` and what it asks for both meet their token's minimum, and it asks for something.
     function _canWait(Order memory order, uint256 left) private view returns (bool) {
         (Currency input, Currency output) = order.isBuy ? (order.quote, order.base) : (order.base, order.quote);
-        uint256 asks = _convert(!order.isBuy, left, order.price, Math.Rounding.Floor);
+        uint256 asks = Book.convert(!order.isBuy, left, order.price, Math.Rounding.Floor);
         return asks != 0 && left >= minimum[input] && asks >= minimum[output];
     }
 
@@ -319,20 +323,20 @@ contract AsyncSwap is IUnlockCallback {
             if (!found) break;
             uint256 price = Book.toPrice(!isBuy, slot);
             if (isBuy ? price > order.price : price < order.price) break;
-            uint256 amount = _convert(!isBuy, order.amount - paid, price, Math.Rounding.Floor);
+            uint256 amount = Book.convert(!isBuy, order.amount - paid, price, Math.Rounding.Floor);
             if (amount == 0) break;
             if (levels == MAX_LEVELS) {
                 stopped = true;
                 break;
             }
             amount = side.take(slot, amount);
-            uint256 cost = _convert(isBuy, amount, price, Math.Rounding.Ceil);
+            uint256 cost = Book.convert(isBuy, amount, price, Math.Rounding.Ceil);
             paid += cost;
             received += amount;
             emit LevelFilled(order.base, order.quote, order.owner, !isBuy, price, amount, cost);
         }
         uint256 gross = received;
-        received = _afterFee(gross);
+        received = Book.afterFee(gross);
         fees[isBuy ? order.base : order.quote] += gross - received;
     }
 
@@ -347,30 +351,15 @@ contract AsyncSwap is IUnlockCallback {
     /// @dev Works from the order's totals, so claiming in many parts pays the same as claiming once.
     function _claim(Order calldata order, uint256 sold, bool close, bool asClaims) private {
         bytes32 id = orderId(order);
-        uint256 proceeds = _convert(!order.isBuy, sold, order.price, Math.Rounding.Floor);
+        uint256 proceeds = Book.convert(!order.isBuy, sold, order.price, Math.Rounding.Floor);
         uint256 before = _claimed[id] - 1;
         _claimed[id] = close || sold == order.amount ? 0 : proceeds + 1;
         if (proceeds == before) return;
-        uint256 payout = _afterFee(proceeds) - _afterFee(before);
+        uint256 payout = Book.afterFee(proceeds) - Book.afterFee(before);
         Currency output = order.isBuy ? order.base : order.quote;
         fees[output] += proceeds - before - payout;
         emit OrderClaimed(id, proceeds - before);
         _pay(order.owner, output, payout, asClaims);
-    }
-
-    /// @dev Base to quote, or quote to base, at `price`.
-    function _convert(bool fromBase, uint256 amount, uint256 price, Math.Rounding rounding)
-        private
-        pure
-        returns (uint256)
-    {
-        return fromBase
-            ? Math.mulDiv(amount, price, Book.PRICE_SCALE, rounding)
-            : Math.mulDiv(amount, Book.PRICE_SCALE, price, rounding);
-    }
-
-    function _afterFee(uint256 amount) private pure returns (uint256) {
-        return amount - Math.ceilDiv(amount * FEE_BPS, 10_000);
     }
 
     // -------------------------------------------------------------- settlement
@@ -393,6 +382,7 @@ contract AsyncSwap is IUnlockCallback {
         view
         returns (Settlement memory s)
     {
+        if (base == quote) revert SameCurrency();
         s.account = msg.sender;
         (s.input, s.output) = isBuy ? (quote, base) : (base, quote);
         s.payClaims = claims == Claims.Pay || claims == Claims.Both;
@@ -440,7 +430,7 @@ contract AsyncSwap is IUnlockCallback {
             if (!s.input.isAddressZero()) {
                 poolManager.sync(s.input);
                 IERC20(Currency.unwrap(s.input)).safeTransferFrom(s.account, address(poolManager), s.paid);
-                poolManager.settle();
+                if (poolManager.settle() != s.paid) revert WrongAmountArrived();
             } else if (s.data.length == 0) {
                 poolManager.sync(s.input);
                 poolManager.settle{value: s.paid}(); // the caller's `msg.value`

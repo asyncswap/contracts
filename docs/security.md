@@ -29,6 +29,9 @@ There is no reentrancy lock, because fillers are allowed to trade inside a callb
 | [Reentrancy](../test/Reentrancy.t.sol) | Random calls back into the contract, nested inside each other, from flash fills, token transfers and ETH payouts |
 | [Order of effects](../test/Reentrancy.t.sol) | No function writes storage after it has called another contract |
 | [Solvency](../test/AsyncSwap.t.sol) | After long random sequences, every deposit is backed and everyone can leave |
+| [Book properties](../test/BookProperties.t.sol) | Prices map to slots and back exactly and in order, fees and rounding never favor the caller, a queue pays like one filled order by order, and the best price is found |
+
+Static analysis with Slither and Aderyn reports nothing that needs a change. Symbolic proofs with Halmos timed out on the multiply-divide math, so those properties are fuzzed instead.
 
 The comparisons run with a token and with ETH, and mix payments in tokens and in claims. [Concolity](https://github.com/asyncswap/concolity) also solves for inputs that reach branches random tests miss.
 

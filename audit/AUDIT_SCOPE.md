@@ -7,8 +7,8 @@ frozen here before an audit begins.
 
 | File | Lines | What it does |
 | --- | --- | --- |
-| [`src/AsyncSwap.sol`](../src/AsyncSwap.sol) | 451 | Orders, matching, claims, fees, settlement and the Uniswap v4 hook |
-| [`src/Book.sol`](../src/Book.sol) | 130 | Price slots, the queue at each price, and the best-price bitmap |
+| [`src/AsyncSwap.sol`](../src/AsyncSwap.sol) | 441 | Orders, matching, claims, fees, settlement and the Uniswap v4 hook |
+| [`src/Book.sol`](../src/Book.sol) | 150 | Price slots, the queue at each price, the best-price bitmap, and the amount and fee math |
 | [`src/IFiller.sol`](../src/IFiller.sol) | 13 | The flash-fill callback |
 
 Solidity 0.8.26, optimizer on with 10,000 runs. It builds on Uniswap v4's `PoolManager` and OpenZeppelin's `SafeERC20`
@@ -46,7 +46,7 @@ and `Math`.
 ## Accepted
 
 - No admin, upgrade or pause, so a bug can't be patched in place.
-- Tokens that charge a transfer fee are refused. Rebases are not tracked. Tokens with very few decimals round badly.
+- Tokens that charge a transfer fee are refused with `WrongAmountArrived`, and a token can't be traded against itself. Rebases are not tracked. Tokens with very few decimals round badly.
 - (base, quote) and (quote, base) are separate books.
 - Minimum-size orders at many prices, or orders filled down to dust, raise the gas of a trade that crosses them. A trade
   stops after 256 prices.

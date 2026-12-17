@@ -16,6 +16,8 @@ import {BitMath} from "v4-core/libraries/BitMath.sol";
 library Book {
     /// @notice Prices are quote units per base unit, times this.
     uint256 internal constant PRICE_SCALE = 1e30;
+    /// @notice Fee on what each side receives, in basis points, rounded up.
+    uint256 internal constant FEE_BPS = 2;
 
     struct Level {
         uint128 total; // everything ever queued here, less what was cancelled
@@ -46,6 +48,24 @@ library Book {
     function toPrice(bool isBuy, uint32 slot) internal pure returns (uint256) {
         if (isBuy) slot = ~slot;
         return uint256(slot % 900_000 + 100_000) * 10 ** (slot / 900_000);
+    }
+
+    // ----------------------------------------------------------------- amounts
+
+    /// @notice Base to quote, or quote to base, at `price`.
+    function convert(bool fromBase, uint256 amount, uint256 price, Math.Rounding rounding)
+        internal
+        pure
+        returns (uint256)
+    {
+        return fromBase
+            ? Math.mulDiv(amount, price, PRICE_SCALE, rounding)
+            : Math.mulDiv(amount, PRICE_SCALE, price, rounding);
+    }
+
+    /// @notice What is left of `amount` after the fee.
+    function afterFee(uint256 amount) internal pure returns (uint256) {
+        return amount - Math.ceilDiv(amount * FEE_BPS, 10_000);
     }
 
     // ------------------------------------------------------------------ queues

@@ -550,7 +550,7 @@ contract AsyncSwapTest is Base {
             swap.place(s, u, false, 1, prices[i], Claims.None);
         }
         stock.setTransferFee(100);
-        vm.expectRevert(IPoolManager.CurrencyNotSettled.selector);
+        vm.expectRevert(AsyncSwap.WrongAmountArrived.selector);
         swap.place(s, u, false, 1e18, P250, Claims.None);
         stock.setTransferFee(0);
         (uint256 paid, uint256 received) = swap.fill(s, u, true, 1e18, P250, Claims.None, "x");
@@ -560,7 +560,7 @@ contract AsyncSwapTest is Base {
         assertEq(paid, 0, "worse than the limit");
         usdc.mint(address(pm), 1e30); // other people's money in the PoolManager must not cover the gap
         usdc.setTransferFee(100);
-        vm.expectRevert(IPoolManager.CurrencyNotSettled.selector);
+        vm.expectRevert(AsyncSwap.WrongAmountArrived.selector);
         swap.fill(s, u, true, 1e18, P250, Claims.None, "");
         vm.expectRevert(AsyncSwap.NotPoolManager.selector);
         swap.unlockCallback("");
@@ -569,6 +569,11 @@ contract AsyncSwapTest is Base {
         vm.expectRevert(AsyncSwap.NotPoolManager.selector);
         swap.beforeSwap(maker, key, p, "");
         vm.stopPrank();
+
+        vm.expectRevert(AsyncSwap.SameCurrency.selector);
+        swap.place(s, s, true, 1e18, 1e30, Claims.None);
+        vm.expectRevert(AsyncSwap.SameCurrency.selector);
+        swap.fill(s, s, true, 1e18, 1e30, Claims.None, "");
     }
 
     /// @dev The point of the design. Execution gas of the match itself, from a cold start.

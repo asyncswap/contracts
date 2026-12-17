@@ -2,7 +2,7 @@
 pragma solidity 0.8.26;
 
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-import {Test} from "forge-std/Test.sol";
+import {Test, stdError} from "forge-std/Test.sol";
 import {PoolManager} from "v4-core/PoolManager.sol";
 import {IHooks} from "v4-core/interfaces/IHooks.sol";
 import {IPoolManager, ModifyLiquidityParams, SwapParams} from "v4-core/interfaces/IPoolManager.sol";
@@ -107,6 +107,20 @@ contract NonPayer is IFiller {
     }
 
     function onFill(Currency, Currency, uint256, uint256, bytes calldata) external {}
+}
+
+/// @dev Claims its order before paying for the fill that sold it.
+contract EarlyClaimer is IFiller {
+    function run(AsyncSwap s, Currency base, Currency quote, uint256 price) external {
+        ERC20(Currency.unwrap(base)).approve(address(s), type(uint256).max);
+        ERC20(Currency.unwrap(quote)).approve(address(s), type(uint256).max);
+        (Order memory order,) = s.place(base, quote, false, 1e18, price);
+        s.fill(base, quote, true, 250e6, price, abi.encode(order));
+    }
+
+    function onFill(Currency, Currency, uint256, uint256, bytes calldata data) external {
+        AsyncSwap(msg.sender).claim(abi.decode(data, (Order)));
+    }
 }
 
 abstract contract Base is Test {
@@ -217,6 +231,25 @@ contract AsyncSwapTest is Base {
         assertEq(swap.depth(s, u, false, P250), 5e18);
     }
 
+    function test_sellIntoBuyOrdersBestPriceFirst() public {
+        Order memory low = _place(maker, true, 2_490e6, 249e18); // 10 shares
+        Order memory high = _place(maker, true, 2_500e6, P250); // 10 shares
+        uint256 tu = usdc.balanceOf(taker);
+        vm.startPrank(taker);
+        (uint256 paid, uint256 received) = swap.fill(s, u, false, 15e18, 249e18, "");
+        assertEq(paid, 15e18);
+        assertEq(received, 3_745e6 - _fee(3_745e6));
+        assertEq(usdc.balanceOf(taker) - tu, received);
+        (paid,) = swap.fill(s, u, false, 15e18, 249.01e18, ""); // asks for more than anyone pays now
+        vm.stopPrank();
+        assertEq(paid, 0);
+        assertEq(_left(high), 0);
+        assertEq(_left(low), 1_245e6);
+        uint256 ms = stock.balanceOf(maker);
+        swap.claim(high);
+        assertEq(stock.balanceOf(maker) - ms, 10e18 - _fee(10e18));
+    }
+
     function test_whatDoesNotTradeWaits() public {
         _place(maker, false, 10e18, P250);
         _place(maker, false, 10e18, 252e18);
@@ -312,6 +345,81 @@ contract AsyncSwapTest is Base {
         assertEq(swap.depth(s, u, false, P250), 1e18);
     }
 
+    /// @dev The branches below were found untaken by `concolity coverage`.
+    function test_orderNeedsAnOwner() public {
+        (Currency a, Currency b) = s < u ? (s, u) : (u, s);
+        PoolKey memory key = PoolKey(a, b, 500, 10, IHooks(address(swap)));
+        vm.prank(address(pm));
+        vm.expectRevert(AsyncSwap.ZeroAddress.selector);
+        swap.beforeSwap(maker, key, SwapParams(true, -1e18, 0), abi.encode(address(0), s, P250));
+        vm.expectRevert(AsyncSwap.ZeroAddress.selector);
+        new AsyncSwap(pm, address(0));
+    }
+
+    function test_callbackNeedsAContract() public {
+        _place(maker, false, 1e18, P250);
+        vm.prank(taker); // a wallet: there is no code to call back
+        vm.expectRevert();
+        swap.fill(s, u, true, 250e6, P250, "x");
+        assertEq(swap.depth(s, u, false, P250), 1e18);
+    }
+
+    /// @dev Proceeds can't be paid before the filler's money is in, unless others' deposits cover it meanwhile.
+    function test_claimBeforeTheFillIsPaid() public {
+        EarlyClaimer e = new EarlyClaimer();
+        stock.mint(address(e), 1e18);
+        usdc.mint(address(e), 250e6);
+        vm.expectRevert();
+        e.run(swap, s, u, P250);
+        _place(maker, true, 1_000e6, 200e18);
+        e.run(swap, s, u, P250);
+        assertEq(usdc.balanceOf(address(e)), 250e6 - _fee(250e6));
+        assertEq(pm.balanceOf(address(swap), u.toId()), 1_000e6 + swap.fees(u));
+    }
+
+    /// @dev A token can refuse to pay one maker, as USDC does for a blocked address. Nobody else is affected.
+    function test_blockedMakerStopsNobodyElse() public {
+        address blocked = makeAddr("blocked");
+        _fund(blocked);
+        Order memory a = _place(blocked, false, 1e18, P250);
+        Order memory b = _place(maker, false, 1e18, P250);
+        uint256 net = 250e6 - _fee(250e6);
+        vm.mockCallRevert(address(usdc), abi.encodeCall(usdc.transfer, (blocked, net)), "blocked");
+        vm.prank(taker);
+        (uint256 paid,) = swap.fill(s, u, true, 500e6, P250, "");
+        assertEq(paid, 500e6);
+        uint256 before = usdc.balanceOf(maker);
+        swap.claim(b);
+        assertEq(usdc.balanceOf(maker) - before, net);
+        vm.expectRevert();
+        swap.claim(a);
+        vm.clearMockedCalls(); // unblocked later: the money is still there
+        before = usdc.balanceOf(blocked);
+        swap.claim(a);
+        assertEq(usdc.balanceOf(blocked) - before, net);
+    }
+
+    /// @dev A level's total is the first number to overflow, so the checks on the tree's sums can't fire. A full level
+    ///      refuses new orders and nothing else.
+    function test_fullLevelStillFillsAndCancels() public {
+        uint256 most = uint128(type(int128).max);
+        stock.mint(maker, 4 * most);
+        uint256 price = 100_000e1;
+        Order memory a = _place(maker, false, most, price);
+        Order memory b = _place(maker, false, most, price);
+        _place(maker, false, 1, price); // 2^128 - 1 in all
+        vm.prank(maker);
+        vm.expectRevert(stdError.arithmeticError);
+        swap.place(s, u, false, 1, price);
+        vm.prank(maker);
+        swap.cancel(a);
+        assertEq(_left(b), most);
+        vm.prank(taker);
+        (, uint256 received) = swap.fill(s, u, true, 1, price, "");
+        assertGt(received, 0);
+        assertLt(_left(b), most);
+    }
+
     function test_badInputs() public {
         vm.startPrank(maker);
         vm.expectRevert(AsyncSwap.ZeroAmount.selector);
@@ -360,8 +468,9 @@ contract AsyncSwapTest is Base {
             }
             vm.cool(address(swap));
             vm.prank(taker);
+            uint256 before = gasleft();
             swap.fill(s, u, true, type(uint128).max, price, "");
-            gas[i] = vm.lastCallGas().gasTotalUsed;
+            gas[i] = before - gasleft();
             emit log_named_uint(string.concat("fill, orders = ", vm.toString(sizes[i])), gas[i]);
             assertEq(swap.depth(s, u, false, price), 0);
         }

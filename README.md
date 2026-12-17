@@ -79,5 +79,15 @@ forge soldeer install
 forge test
 ```
 
+[`test/Differential.t.sol`](test/Differential.t.sol) runs the same actions on the real book and on a plain one that fills
+orders one at a time, and compares them after each. Forge picks the actions at random.
+[Concolity](https://github.com/asyncswap/concolity) also solves for the branches random actions miss, and lists those no
+test takes:
+
+```sh
+concolity explore --only Differential
+concolity coverage
+```
+
 The contract is **unaudited**. `docs/`, `audit/`, `site/`, `deployments/` and `MAINNET_READINESS.md` still describe the
 earlier v2 protocol, which is what the testnets run.

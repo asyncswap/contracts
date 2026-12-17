@@ -6,7 +6,7 @@
 
 - **The AsyncSwap code.** It can't be upgraded or paused. A bug can't be patched, only replaced by a new deployment.
 - **Uniswap v4's PoolManager**, which holds every deposit.
-- **The tokens you trade.** An issuer that can freeze or block an address can do it here too. A blocked owner can't be paid until they are unblocked, but nobody else's order is affected.
+- **The tokens you trade.** An issuer that can freeze or block an address can do it here too. A blocked owner can still cancel into PoolManager claims and leave, and nobody else's order is affected.
 
 Nobody else can touch your order. The fee recipient can only receive fees.
 
@@ -36,7 +36,7 @@ Tests show that bugs weren't found, not that there are none.
 
 ## Known limits
 
-- **Spam levels.** Anyone can place tiny orders at many prices. A large fill pays about 14,000 gas or more for each level it clears.
+- **Spam levels.** Someone can place minimum-size orders at many prices, or fill orders down to dust, to make a large trade cross many levels. It costs them over ten times what it costs to clear, and a trade stops after 256 levels instead of failing.
 - **Your price is public.** A resting order can be filled the moment the market moves past it.
 - **Rounding.** See [How it works](protocol.md#rounding).
 

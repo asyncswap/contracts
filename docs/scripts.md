@@ -11,7 +11,7 @@ Use the zero address as `BASE` to trade ETH.
 
 | Step | Command |
 | --- | --- |
-| Deploy | `POOL_MANAGER=0x… FEE_RECIPIENT=0x… forge script script/00_Deploy.s.sol $WALLET` |
+| Deploy | `POOL_MANAGER=0x… FEE_RECIPIENT=0x… MINIMUM_TOKENS=<usdc> MINIMUM_AMOUNTS=1 forge script script/00_Deploy.s.sol $WALLET` |
 | Create a Uniswap pool | `PRICE=250 forge script script/01_InitializePool.s.sol $WALLET` |
 | Place an order | `SIDE=sell AMOUNT=100 PRICE=250.25 forge script script/02_PlaceOrder.s.sol $WALLET` |
 | Place one through Uniswap | `SIDE=sell AMOUNT=40.5 PRICE=250 forge script script/03_Swap.s.sol $WALLET` |
@@ -24,4 +24,5 @@ Use the zero address as `BASE` to trade ETH.
 - **`AMOUNT` is what you pay**, in whole tokens: quote for a buy, base for a sell.
 - **The pool is only needed for step 03.** The order book needs no setup.
 - **`ORDER_BLOCK`** is the block the order was placed in. Forge prints it after broadcasting. If that block has several orders, the script lists their ids: set `ORDER_ID` to yours.
-- **Deploying is permanent.** The fee recipient and PoolManager can't be changed later. The script refuses a fee recipient with no code, because it should be the Safe.
+- **To cancel into claims**, which always arrive, run step 06 with `CLAIMS=receive`.
+- **Deploying is permanent.** The fee recipient, PoolManager and minimums can't be changed later. The script refuses a fee recipient with no code, because it should be the Safe.

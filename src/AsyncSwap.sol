@@ -23,7 +23,7 @@ struct Order {
     bool isBuy;
     uint128 amount;
     uint256 price; // quote units per base unit, times 1e30, for both sides
-    bool receiveClaims; // pay the owner in PoolManager claims instead of tokens
+    bool receiveClaims; // `claim` pays the owner in PoolManager claims instead of tokens
     uint32 index; // place in the queue at this price, so no two orders share an id
 }
 
@@ -34,6 +34,12 @@ enum Claims {
     Pay,
     Receive,
     Both
+}
+
+/// @notice The least of a token that an order may wait with or for. Set at deployment.
+struct Minimum {
+    Currency currency;
+    uint256 amount;
 }
 
 /// @title AsyncSwap
@@ -54,6 +60,9 @@ contract AsyncSwap is IUnlockCallback {
 
     /// @notice Fee on what each side receives: 0.02%, rounded up.
     uint256 public constant FEE_BPS = 2;
+    /// @notice The most prices one trade goes through. It stops there, so cheap orders at many prices can't make it run
+    ///         out of gas. Trade again to continue.
+    uint256 public constant MAX_LEVELS = 256;
     /// @dev PoolManager deltas are int128.
     uint256 private constant MAX_AMOUNT = uint128(type(int128).max);
 
@@ -63,6 +72,8 @@ contract AsyncSwap is IUnlockCallback {
     mapping(Currency base => mapping(Currency quote => mapping(bool isBuy => Book.Side))) private _books;
     /// @dev Zero for an order that is closed, otherwise one more than the proceeds already claimed, before fees.
     mapping(bytes32 id => uint256) private _claimed;
+    /// @notice What an order pays in and what it asks for must each be at least this, or it can't wait. Never changes.
+    mapping(Currency => uint256) public minimum;
     /// @notice Fees waiting for `collect`.
     mapping(Currency => uint256) public fees;
 
@@ -81,7 +92,7 @@ contract AsyncSwap is IUnlockCallback {
         uint256 paid
     );
 
-    error ZeroAmount();
+    error OrderTooSmall();
     error AmountTooLarge();
     error ZeroAddress();
     error WrongValue();
@@ -92,10 +103,13 @@ contract AsyncSwap is IUnlockCallback {
     error NotOrderOwner();
     error NotPoolManager();
 
-    constructor(IPoolManager _poolManager, address _feeRecipient) {
+    constructor(IPoolManager _poolManager, address _feeRecipient, Minimum[] memory minimums) {
         if (_feeRecipient == address(0)) revert ZeroAddress();
         poolManager = _poolManager;
         feeRecipient = _feeRecipient;
+        for (uint256 i; i < minimums.length; ++i) {
+            minimum[minimums[i].currency] = minimums[i].amount;
+        }
         Hooks.Permissions memory permissions;
         permissions.beforeSwap = true;
         permissions.beforeSwapReturnDelta = true;
@@ -107,28 +121,34 @@ contract AsyncSwap is IUnlockCallback {
     /// @notice Buy or sell `base` for `amount` of what you deposit: quote for a buy, base for a sell. Trades at once with
     ///         every opposite order at `price` or better, at their prices; the rest waits. Needs an approval, or
     ///         `amount` of ETH sent with the call.
-    /// @param claims How to pay now, and how the order pays out, for as long as it lasts.
-    /// @return order What was left to wait. Its `amount` is zero if everything traded.
+    /// @param claims How to pay now, and how the order pays out when claimed.
+    /// @return order What was left to wait. Its `amount` is zero if nothing waits.
     /// @return received What the trade paid out at once, after the fee.
+    /// @return returned What neither traded nor waits, so it was not taken: an amount too small to wait, or all that was
+    ///                  left after `MAX_LEVELS` prices.
     function place(Currency base, Currency quote, bool isBuy, uint256 amount, uint256 price, Claims claims)
         external
         payable
-        returns (Order memory order, uint256 received)
+        returns (Order memory order, uint256 received, uint256 returned)
     {
         Settlement memory s = _settlement(base, quote, isBuy, claims);
         if (msg.value != (s.input.isAddressZero() && !s.payClaims ? amount : 0)) revert WrongValue();
-        (order, received) = _place(msg.sender, base, quote, isBuy, amount, price, s.receiveClaims);
-        (s.paid, s.received) = (amount, received);
+        order = Order(msg.sender, base, quote, isBuy, _toAmount(amount), price, s.receiveClaims, 0);
+        (received, returned) = _place(order);
+        (s.paid, s.received) = (amount - returned, received);
         _run(s);
+        _refund(s.paid);
     }
 
     /// @notice Pay an order's owner for what has sold since the last claim. Anyone can call it.
     function claim(Order calldata order) external {
-        _claim(order, _sold(order), false);
+        _claim(order, _sold(order), false, order.receiveClaims);
     }
 
     /// @notice Take back what has not sold, and claim what has. Owner only.
-    function cancel(Order calldata order) external {
+    /// @param asClaims Receive both as PoolManager claims, whatever the order says. Claims always arrive, so this works
+    ///                 even if a token refuses to pay the owner, or the owner can't receive ETH.
+    function cancel(Order calldata order, bool asClaims) external {
         if (msg.sender != order.owner) revert NotOrderOwner();
         uint256 sold = _sold(order);
         uint256 left = order.amount - sold;
@@ -138,13 +158,14 @@ contract AsyncSwap is IUnlockCallback {
             );
         }
         emit OrderCancelled(orderId(order), left);
-        _claim(order, sold, true);
-        _pay(order.owner, order.isBuy ? order.quote : order.base, left, order.receiveClaims);
+        _claim(order, sold, true, asClaims);
+        _pay(order.owner, order.isBuy ? order.quote : order.base, left, asClaims);
     }
 
     // ----------------------------------------------------------------- fillers
 
-    /// @notice Trade with the orders waiting in the book, best price first, and leave nothing in it.
+    /// @notice Trade with the orders waiting in the book, best price first, and leave nothing in it. Stops
+    ///         after `MAX_LEVELS` prices.
     /// @param isBuy    True to buy base with quote from the sell orders, false to sell base to the buy orders.
     /// @param amountIn The most to pay. Only what trades is taken. To pay in ETH, send exactly this much, and what does
     ///                 not trade comes back. With `data`, send none: see `IFiller`.
@@ -168,13 +189,12 @@ contract AsyncSwap is IUnlockCallback {
         if (msg.value != (s.input.isAddressZero() && !s.payClaims && data.length == 0 ? amountIn : 0)) {
             revert WrongValue();
         }
-        (paid, received) = _match(msg.sender, base, quote, isBuy, Math.min(amountIn, MAX_AMOUNT), limit);
+        (paid, received,) = _match(
+            Order(msg.sender, base, quote, isBuy, uint128(Math.min(amountIn, MAX_AMOUNT)), limit, s.receiveClaims, 0)
+        );
         (s.paid, s.received) = (paid, received);
         if (paid != 0) _run(s);
-        if (msg.value > paid) {
-            (bool ok,) = msg.sender.call{value: msg.value - paid}("");
-            if (!ok) revert RefundFailed();
-        }
+        _refund(paid);
     }
 
     // ------------------------------------------------------------------ claims
@@ -196,7 +216,8 @@ contract AsyncSwap is IUnlockCallback {
 
     // ------------------------------------------------------------- Uniswap hook
 
-    /// @notice Turns an exact-input swap carrying hook data into an order for the owner named in it.
+    /// @notice Turns an exact-input swap carrying hook data into an order for the owner named in it. What neither
+    ///         trades nor waits goes to the owner as PoolManager claims.
     function beforeSwap(address, PoolKey calldata key, SwapParams calldata params, bytes calldata hookData)
         external
         returns (bytes4, BeforeSwapDelta, uint24)
@@ -212,10 +233,13 @@ contract AsyncSwap is IUnlockCallback {
             params.zeroForOne ? (key.currency0, key.currency1) : (key.currency1, key.currency0);
         if (!(base == input) && !(base == output)) revert WrongBase();
         bool isBuy = base == output;
-        (, uint256 received) = _place(owner, base, isBuy ? input : output, isBuy, amount, price, receiveClaims);
+        (uint256 received, uint256 returned) =
+            _place(Order(owner, base, isBuy ? input : output, isBuy, _toAmount(amount), price, receiveClaims, 0));
 
         // Take the whole input, so nothing reaches the pool. The swapper owes it to the PoolManager.
-        poolManager.mint(address(this), input.toId(), amount);
+        poolManager.mint(address(this), input.toId(), amount - returned);
+        // The swapper pays last, so what comes back may not be there to send yet. As claims it doesn't need to be.
+        if (returned != 0) poolManager.mint(owner, input.toId(), returned);
         _pay(owner, output, received, receiveClaims);
         return (IHooks.beforeSwap.selector, toBeforeSwapDelta(int128(uint128(amount)), 0), 0);
     }
@@ -249,55 +273,67 @@ contract AsyncSwap is IUnlockCallback {
 
     // ---------------------------------------------------------------- internals
 
-    function _place(
-        address owner,
-        Currency base,
-        Currency quote,
-        bool isBuy,
-        uint256 amount,
-        uint256 price,
-        bool receiveClaims
-    ) private returns (Order memory order, uint256 received) {
-        if (amount == 0) revert ZeroAmount();
-        if (owner == address(0)) revert ZeroAddress();
-        uint32 slot = Book.toSlot(isBuy, price);
-        if (Math.max(amount, _convert(!isBuy, amount, price, Math.Rounding.Ceil)) > MAX_AMOUNT) {
-            revert AmountTooLarge();
-        }
-
-        uint256 paid;
-        (paid, received) = _match(owner, base, quote, isBuy, amount, price);
-        order = Order(owner, base, quote, isBuy, uint128(amount - paid), price, receiveClaims, 0);
-        if (order.amount == 0) return (order, received);
-        order.index = _books[base][quote][isBuy].push(slot, order.amount);
-        bytes32 id = orderId(order);
-        _claimed[id] = 1;
-        emit OrderPlaced(id, owner, order);
+    function _toAmount(uint256 amount) private pure returns (uint128) {
+        if (amount > MAX_AMOUNT) revert AmountTooLarge();
+        return uint128(amount);
     }
 
-    /// @dev Each level fills at its own price. Payments round up here and proceeds round down in `_claim`, so the orders
-    ///      of a level are never owed more than was paid for them.
-    function _match(address taker, Currency base, Currency quote, bool isBuy, uint256 budget, uint256 limit)
-        private
-        returns (uint256 paid, uint256 received)
-    {
-        Book.Side storage side = _books[base][quote][!isBuy];
-        while (true) {
+    /// @dev Trades `order`, then leaves in it what waits.
+    function _place(Order memory order) private returns (uint256 received, uint256 returned) {
+        if (order.owner == address(0)) revert ZeroAddress();
+        uint32 slot = Book.toSlot(order.isBuy, order.price);
+        _toAmount(_convert(!order.isBuy, order.amount, order.price, Math.Rounding.Ceil));
+
+        uint256 paid;
+        bool stopped;
+        (paid, received, stopped) = _match(order);
+        uint256 left = order.amount - paid;
+        if (stopped || !_canWait(order, left)) {
+            // Waiting at a price the book still trades at, or with too little to be worth filling, helps nobody.
+            if (paid == 0) revert OrderTooSmall();
+            order.amount = 0;
+            return (received, left);
+        }
+        order.amount = uint128(left);
+        order.index = _books[order.base][order.quote][order.isBuy].push(slot, order.amount);
+        bytes32 id = orderId(order);
+        _claimed[id] = 1;
+        emit OrderPlaced(id, order.owner, order);
+    }
+
+    /// @dev `left` and what it asks for both meet their token's minimum, and it asks for something.
+    function _canWait(Order memory order, uint256 left) private view returns (bool) {
+        (Currency input, Currency output) = order.isBuy ? (order.quote, order.base) : (order.base, order.quote);
+        uint256 asks = _convert(!order.isBuy, left, order.price, Math.Rounding.Floor);
+        return asks != 0 && left >= minimum[input] && asks >= minimum[output];
+    }
+
+    /// @dev Spends up to `order.amount` at `order.price` or better. Each level fills at its own price. Payments round up
+    ///      here and proceeds round down in `_claim`, so the orders of a level are never owed more than was paid for them.
+    ///      `stopped` means there is more to trade with, past `MAX_LEVELS`.
+    function _match(Order memory order) private returns (uint256 paid, uint256 received, bool stopped) {
+        bool isBuy = order.isBuy;
+        Book.Side storage side = _books[order.base][order.quote][!isBuy];
+        for (uint256 levels;; ++levels) {
             (bool found, uint32 slot) = side.best();
             if (!found) break;
             uint256 price = Book.toPrice(!isBuy, slot);
-            if (isBuy ? price > limit : price < limit) break;
-            uint256 amount = _convert(!isBuy, budget - paid, price, Math.Rounding.Floor);
+            if (isBuy ? price > order.price : price < order.price) break;
+            uint256 amount = _convert(!isBuy, order.amount - paid, price, Math.Rounding.Floor);
             if (amount == 0) break;
+            if (levels == MAX_LEVELS) {
+                stopped = true;
+                break;
+            }
             amount = side.take(slot, amount);
             uint256 cost = _convert(isBuy, amount, price, Math.Rounding.Ceil);
             paid += cost;
             received += amount;
-            emit LevelFilled(base, quote, taker, !isBuy, price, amount, cost);
+            emit LevelFilled(order.base, order.quote, order.owner, !isBuy, price, amount, cost);
         }
         uint256 gross = received;
         received = _afterFee(gross);
-        fees[isBuy ? base : quote] += gross - received;
+        fees[isBuy ? order.base : order.quote] += gross - received;
     }
 
     /// @dev Reverts for an order that is closed or was never placed.
@@ -309,7 +345,7 @@ contract AsyncSwap is IUnlockCallback {
     }
 
     /// @dev Works from the order's totals, so claiming in many parts pays the same as claiming once.
-    function _claim(Order calldata order, uint256 sold, bool close) private {
+    function _claim(Order calldata order, uint256 sold, bool close, bool asClaims) private {
         bytes32 id = orderId(order);
         uint256 proceeds = _convert(!order.isBuy, sold, order.price, Math.Rounding.Floor);
         uint256 before = _claimed[id] - 1;
@@ -319,7 +355,7 @@ contract AsyncSwap is IUnlockCallback {
         Currency output = order.isBuy ? order.base : order.quote;
         fees[output] += proceeds - before - payout;
         emit OrderClaimed(id, proceeds - before);
-        _pay(order.owner, output, payout, order.receiveClaims);
+        _pay(order.owner, output, payout, asClaims);
     }
 
     /// @dev Base to quote, or quote to base, at `price`.
@@ -361,6 +397,13 @@ contract AsyncSwap is IUnlockCallback {
         (s.input, s.output) = isBuy ? (quote, base) : (base, quote);
         s.payClaims = claims == Claims.Pay || claims == Claims.Both;
         s.receiveClaims = claims == Claims.Receive || claims == Claims.Both;
+    }
+
+    /// @dev Last, because it calls the caller.
+    function _refund(uint256 paid) private {
+        if (msg.value <= paid) return;
+        (bool ok,) = msg.sender.call{value: msg.value - paid}("");
+        if (!ok) revert RefundFailed();
     }
 
     function _pay(address to, Currency currency, uint256 amount, bool asClaims) private {

@@ -56,8 +56,20 @@ contract Attacker is Handler, IFiller, ITokenHook {
 
     /// @dev A payout can call its owner, who trades before it returns. Its balances then can't be checked
     ///      here, and `check` and `exitAll` do it instead.
-    function _paidOut(Order memory o, uint256[4] memory had, uint256 left, uint256 due) internal view override {
-        if (hookActs.length == 0 && hookRuns == 0) super._paidOut(o, had, left, due);
+    function _paidOut(Order memory o, bool asClaims, uint256[4] memory had, uint256 left, uint256 due)
+        internal
+        view
+        override
+    {
+        if (hookRuns == 0) super._paidOut(o, asClaims, had, left, due);
+    }
+
+    function _moved(address by, uint256[4] memory had, bool isBuy, uint256 cost, uint256 received, Claims claims)
+        internal
+        view
+        override
+    {
+        if (hookRuns == 0) super._moved(by, had, isBuy, cost, received, claims);
     }
 
     function onFill(Currency input, Currency, uint256 owed, uint256, bytes calldata data) external {
@@ -179,6 +191,18 @@ contract ReentrancyTest is Test {
         a.exitAll();
     }
 
+    /// @dev A refusal by a contract is fine. A failed assertion, which a token or the PoolManager may have wrapped, is not.
+    function _noFailedCheck(bytes memory why) internal pure {
+        bytes4 failed = bytes4(keccak256("CheatcodeError(string)"));
+        for (uint256 i; i + 4 <= why.length; ++i) {
+            bytes4 x;
+            assembly {
+                x := mload(add(add(why, 32), i))
+            }
+            if (x == failed) revert(string.concat("a check failed inside: ", string(why)));
+        }
+    }
+
     /// @dev The same from inside token transfers, for tokens that call their holder. Such a fill may revert. If it
     ///      doesn't, nothing may be missing.
     function testFuzz_tokensThatCallBack(Attacker.Act[6] memory acts, Attacker.Act[6] memory inTransfers, uint8 first)
@@ -187,11 +211,20 @@ contract ReentrancyTest is Test {
         _cross(acts[0]);
         a.armHook(_copy(inTransfers, 6));
         if (first % 3 == 0) {
-            try a.cancel(acts[1].price) {} catch {}
+            try a.cancel(acts[1].price) {}
+            catch (bytes memory why) {
+                _noFailedCheck(why);
+            }
         } else if (first % 3 == 1) {
-            try a.claim(acts[1].price) {} catch {}
+            try a.claim(acts[1].price) {}
+            catch (bytes memory why) {
+                _noFailedCheck(why);
+            }
         } else {
-            try a.flash(_copy(acts, 3), 0) {} catch {}
+            try a.flash(_copy(acts, 3), 0) {}
+            catch (bytes memory why) {
+                _noFailedCheck(why);
+            }
         }
         a.disarmHook();
         a.check();
@@ -221,7 +254,7 @@ contract ReentrancyTest is Test {
             }
             a.armHook(acts);
             if (again == 2) a.claim(12);
-            else a.cancel(12);
+            else a.cancelAs(12, false);
             assertGt(a.hookRuns(), 0, "the token called back");
             a.disarmHook();
             a.check();
@@ -268,7 +301,7 @@ contract OrderOfEffectsTest is Base {
         stock.approve(address(swap), type(uint256).max);
         usdc.approve(address(swap), type(uint256).max);
         _place(maker, false, 10e18, P250);
-        (mine,) = swap.place(s, u, true, 2_490e6, 249e18, Claims.None);
+        (mine,,) = swap.place(s, u, true, 2_490e6, 249e18, Claims.None);
         vm.prank(taker);
         swap.fill{value: _value(false, 4e18)}(s, u, false, 4e18, 249e18, Claims.None, "");
     }
@@ -307,7 +340,7 @@ contract OrderOfEffectsTest is Base {
         vm.prank(taker);
         swap.fill{value: _value(false, 1e18)}(s, u, false, 1e18, 249e18, Claims.None, "");
         vm.startStateDiffRecording();
-        swap.cancel(mine); // pays both what sold and what is left
+        swap.cancel(mine, false); // pays both what sold and what is left
         _check("cancel");
 
         _place(maker, true, 2_490e6, 249e18);

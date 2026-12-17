@@ -17,6 +17,8 @@ Call `place(base, quote, isBuy, amount, price, claims)`.
 
 Approve the AsyncSwap contract to spend the token first. To pay in ETH, use the zero address as the token and send exactly `amount` with the call.
 
+It returns the order left waiting, what you received at once, and what it gave back without taking.
+
 You never get a worse price than the one you set, give or take one unit of rounding. If better orders are waiting, you get their price.
 
 ### Example
@@ -26,6 +28,14 @@ The book has 10 shares for sale at $250 and 10 more at $252. You place a buy of 
 1. You buy the 10 shares at $250 for $2,500. They arrive in the same transaction, less the fee.
 2. The shares at $252 cost more than your limit, so they stay.
 3. Your other $7,500 waits in the book as a buy order at $251.
+
+## Too small to wait
+
+Each token can have a minimum, set once at deployment, for example $1 of USDC. What is left of your order waits only if what it pays and what it asks for both meet their minimums. It must also be able to earn at least one unit of the other token.
+
+- **If nothing traded**, an order that is too small reverts with `OrderTooSmall`.
+- **If some traded**, the small remainder isn't taken from you. It stays in your wallet, or comes back with ETH.
+- **A trade crosses at most 256 prices.** If more are in the way, it stops and the rest isn't taken. Place it again to continue.
 
 ## Who goes first
 
@@ -37,7 +47,7 @@ When your order is filled, what you earned waits in the contract until someone c
 
 ## Cancel
 
-Call `cancel(order)` at any time. You get back what hasn't sold, and you are paid for what has.
+Call `cancel(order, asClaims)` at any time. You get back what hasn't sold, and you are paid for what has. With `asClaims` set to `true`, both come as [PoolManager claims](#trade-in-claims), whatever the order says. Claims always arrive, so you can leave even if a token issuer has blocked your address or your contract can't receive ETH.
 
 To change your price, cancel and place a new order. It joins the back of the queue at its new price.
 
@@ -56,9 +66,9 @@ If you trade often, you can leave your money in Uniswap's PoolManager between tr
 
 A usual path is to start with `Receive`, keep trading with `Both`, and finish with `redeem(currency, amount)`, which turns claims into tokens or ETH.
 
-- **It is cheaper.** In our tests a fill took about 102,000 gas instead of 170,000, and a claim 67,000 instead of 109,000.
+- **It is cheaper.** In our tests a fill took about 103,000 gas instead of 170,000, and a claim 67,000 instead of 109,000.
 - **Approve once.** Call `setOperator(asyncSwap, true)` on the PoolManager, or `approve` for an exact amount. An operator can move all your claims.
-- **An order keeps its choice.** How it pays you is fixed when you place it, for proceeds and for what comes back if you cancel. The person calling `claim` can't change it.
+- **An order keeps its choice.** How it pays you is fixed when you place it, and the person calling `claim` can't change it. Only you can choose differently, when you cancel.
 - **Most wallets don't show claims.** Read `balanceOf(you, id)` on the PoolManager. The id is the token's address as a number, and 0 for ETH.
 
 ## Fees

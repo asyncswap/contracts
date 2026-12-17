@@ -30,7 +30,7 @@ The contract is [`src/AsyncSwap.sol`](src/AsyncSwap.sol), and the queues and pri
 | `place(base, quote, isBuy, amount, price, claims)` | Maker | Trades what it can, and leaves the rest in the book |
 | `fill(base, quote, isBuy, amountIn, limit, claims, data)` | Anyone | Trades with the book and leaves nothing in it |
 | `claim(order)` | Anyone | Pays the order's owner for what has sold |
-| `cancel(order)` | Maker | Returns what is left and pays what has sold |
+| `cancel(order, asClaims)` | Maker | Returns what is left and pays what has sold |
 | `redeem(currency, amount)` | Anyone | Turns your PoolManager claims into tokens or ETH |
 | `collect(currency)` | Anyone | Sends fees to the fixed fee recipient |
 
@@ -41,6 +41,10 @@ The contract is [`src/AsyncSwap.sol`](src/AsyncSwap.sol), and the queues and pri
 - **Claims.** Each side of a trade can move as Uniswap v4 ERC-6909 claims instead of tokens: `claims` is `None`, `Pay`,
   `Receive` or `Both`. Trading in claims costs about 40% less gas and calls nobody's code. Approve AsyncSwap on the
   PoolManager to pay with them.
+- **Too small to wait.** What is left of an order waits only if it meets each token's minimum, set at deployment, and
+  can earn at least one unit. Otherwise it comes back to you, and an order that trades nothing reverts `OrderTooSmall`.
+- **At most 256 prices per trade.** A trade stops there and returns the rest, so orders at many prices can't make it run out
+  of gas. Send it again to continue.
 - **To change a price**, cancel and place again.
 
 **Fillers don't need money up front.** Pass `data` to `fill` and implement [`IFiller`](src/IFiller.sol): you get the tokens
@@ -64,7 +68,7 @@ One per step. Settings come from the environment, in whole tokens, and are descr
 
 | Script | Settings besides `ASYNC_SWAP`, `BASE` and `QUOTE` |
 | --- | --- |
-| `00_Deploy` | Only `POOL_MANAGER` and `FEE_RECIPIENT` |
+| `00_Deploy` | Only `POOL_MANAGER`, `FEE_RECIPIENT`, `MINIMUM_TOKENS` and `MINIMUM_AMOUNTS` |
 | `01_InitializePool` | `PRICE`. Only needed for step 03 |
 | `02_PlaceOrder` | `SIDE`, `AMOUNT`, `PRICE` |
 | `03_Swap` | `SIDE`, `AMOUNT`, `PRICE`. The same order, sent through Uniswap's Universal Router |

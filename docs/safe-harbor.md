@@ -71,7 +71,7 @@ protection once an exploit has begun.
   and ETH is 0.
 - **What to send:** tokens or ETH. The Safe can also receive the claims themselves, which is faster if time is short, but
   it then needs a helper contract to redeem them.
-- **What owners can do:** `cancel` their orders. Nobody can switch that off, and it works for as long as the funds are there.
+- **What owners can do:** `cancel(order, true)` their orders, which pays in claims and can't be refused. Nobody can switch that off, and it works for as long as the funds are there.
 - **Afterwards:** what each owner is due can be worked out from the events and `status` as of the block before the
   exploit, and the Safe pays it back.
 

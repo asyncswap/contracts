@@ -40,7 +40,7 @@ Deposits sit in Uniswap v4's PoolManager, and AsyncSwap holds them as ERC-6909 c
 | `place` | Your deposit goes into the PoolManager. What trades at once comes out to you |
 | `fill` | The output goes to the filler, then their payment goes in |
 | `claim` | The proceeds go to the order's owner |
-| `cancel` | What is left, and any proceeds, go to the owner |
+| `cancel` | What is left, and any proceeds, go to the owner, as tokens or claims |
 | `redeem` | Your claims become tokens or ETH |
 | `collect` | Fees go to the fixed fee recipient |
 
@@ -56,4 +56,4 @@ That is nothing for tokens with 6 or more decimals. Don't use the book for token
 
 ## What it doesn't do
 
-There is no admin, upgrade, pause, expiry, auction or minimum order size. Plain Uniswap swaps don't use the book, and pool liquidity doesn't fill orders unless a filler brings them together.
+There is no admin, upgrade, pause, expiry or auction. Plain Uniswap swaps don't use the book, and pool liquidity doesn't fill orders unless a filler brings them together.

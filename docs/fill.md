@@ -19,7 +19,9 @@ To pay in ETH, send exactly `amountIn`. What isn't used comes back in the same t
 
 ## What it costs
 
-A fill at one price uses about 150,000 gas, whether it fills one order or thousands. Each extra price level adds about 14,000 gas when prices are close together, and somewhat more when they are far apart. Check how many levels you will cross before sending a very large fill.
+A fill at one price uses about 150,000 gas, whether it fills one order or thousands. Each extra price level adds about 16,000 gas when prices are close together, and up to about 24,000 when they are far apart.
+
+A trade crosses at most 256 price levels, about 6 million gas at worst, and then stops: `paid` says how much was used. Send it again to continue.
 
 ## Flash fill
 

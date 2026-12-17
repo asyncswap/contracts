@@ -35,6 +35,8 @@ contract Swap is Step {
         bool isBuy = _isBuy();
         (Currency input, Currency output) = isBuy ? (quote, base) : (base, quote);
         uint256 amount = _amount(input);
+        Claims claims = _claims();
+        require(claims == Claims.None || claims == Claims.Receive, "through Uniswap, CLAIMS can only be receive");
         PoolKey memory key = _poolKey(swap, base, quote);
         IUniversalRouter router = _router();
         require(router.poolManager() == address(swap.poolManager()), "router uses another PoolManager");
@@ -48,7 +50,7 @@ contract Swap is Step {
                 uint128(amount),
                 0,
                 0,
-                abi.encode(msg.sender, base, _price(base, quote), _claims() == Claims.Receive)
+                abi.encode(msg.sender, base, _price(base, quote), claims == Claims.Receive)
             )
         );
         params[1] = abi.encode(input, amount);

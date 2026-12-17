@@ -62,7 +62,8 @@ Its id is `keccak256(abi.encode(order))`.
 | `OrderClaimed(id, proceeds)` | The owner was paid. `proceeds` is before the fee, and only since the last claim |
 
 - **There is no event per filled order.** That is why filling thousands costs the same as filling one. Work out each order's share from the queue, or read `status`.
-- **A new order emits its fills first.** An order that trades in full at once never emits `OrderPlaced`.
+- **A new order emits its fills first.** It emits `OrderPlaced` only if something is left to wait, which may be nothing: see [too small to wait](trade.md#too-small-to-wait).
+- **What a Uniswap swap can't place comes back as claims.** A remainder that can't wait goes to the owner as PoolManager claims, because the swapper hasn't paid yet when it is returned.
 - `isBuy` in `LevelFilled` is the side of the orders that were filled, not the taker's.
 
 ## Through Uniswap

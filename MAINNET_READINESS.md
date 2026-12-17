@@ -6,7 +6,8 @@
 - [ ] Support the new contract in the indexer, API and app, including claiming for makers.
 - [ ] Deploy to the testnets and run every script in `script/` there.
 - [ ] Have at least one filler or market maker ready on day one.
-- [ ] Confirm the two values that can never change: the PoolManager and the fee recipient.
+- [ ] Confirm the values that can never change: the PoolManager, the fee recipient, and each token's minimum (about $1 of
+      each chain's USDC or USDG).
 - [ ] Adopt Safe Harbor **before** accepting deposits, because nobody can pause the contract: decide the open terms, then
       register it ([`docs/safe-harbor.md`](docs/safe-harbor.md)). Add each address as soon as it is deployed.
 - [ ] Deploy to mainnet, verify the source, and check `poolManager()` and `feeRecipient()` on chain.

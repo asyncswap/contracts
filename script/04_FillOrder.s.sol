@@ -16,8 +16,8 @@ contract FillOrder is Step {
         uint256 amount = _amount(input);
 
         vm.startBroadcast();
-        _approve(input, address(swap), amount);
-        (paid, received) = swap.fill(base, quote, isBuy, amount, _price(base, quote), "");
+        uint256 value = _approve(input, address(swap), amount);
+        (paid, received) = swap.fill{value: value}(base, quote, isBuy, amount, _price(base, quote), "");
         vm.stopBroadcast();
 
         require(paid != 0, "nothing in the book at PRICE or better");

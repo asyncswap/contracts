@@ -52,9 +52,11 @@ contract Swap is Step {
         inputs[0] = abi.encode(hex"060c0f", params); // SWAP_EXACT_IN_SINGLE, SETTLE_ALL, TAKE_ALL
 
         vm.startBroadcast();
-        _approve(input, address(PERMIT2), amount);
-        PERMIT2.approve(Currency.unwrap(input), address(router), uint160(amount), uint48(block.timestamp + 1 hours));
-        router.execute(hex"10", inputs, block.timestamp + 1 hours); // V4_SWAP
+        uint256 value = _approve(input, address(PERMIT2), amount);
+        if (value == 0) {
+            PERMIT2.approve(Currency.unwrap(input), address(router), uint160(amount), uint48(block.timestamp + 1 hours));
+        }
+        router.execute{value: value}(hex"10", inputs, block.timestamp + 1 hours); // V4_SWAP
         vm.stopBroadcast();
         console.log("To claim or cancel what is left, set ORDER_BLOCK to the block printed below.");
     }

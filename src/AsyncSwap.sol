@@ -34,7 +34,7 @@ struct Order {
 ///         It is also a v4 hook: a swap in one of its pools with `hookData = abi.encode(owner, base, price)` becomes an
 ///         order instead of trading. A swap without hook data trades against the pool's liquidity as usual.
 ///
-/// @dev ERC20 only (use WETH for ETH). Tokens that take a fee on transfer can't be deposited. Amounts round by one unit
+/// @dev The zero address is ETH, as in Uniswap v4: send it with the call. This contract keeps none of it. Tokens that take a fee on transfer can't be deposited. Amounts round by one unit
 ///      of the token, in the book's favor. (base, quote) and (quote, base) are separate books.
 contract AsyncSwap is IUnlockCallback {
     using Book for Book.Side;
@@ -73,7 +73,8 @@ contract AsyncSwap is IUnlockCallback {
     error ZeroAmount();
     error AmountTooLarge();
     error ZeroAddress();
-    error NativeNotSupported();
+    error WrongValue();
+    error RefundFailed();
     error ExactInputOnly();
     error WrongBase();
     error OrderClosed();
@@ -93,15 +94,18 @@ contract AsyncSwap is IUnlockCallback {
     // ------------------------------------------------------------------ makers
 
     /// @notice Buy or sell `base` for `amount` of what you deposit: quote for a buy, base for a sell. Trades at once with
-    ///         every opposite order at `price` or better, at their prices; the rest waits. Needs an approval.
+    ///         every opposite order at `price` or better, at their prices; the rest waits. Needs an approval, or
+    ///         `amount` of ETH sent with the call.
     /// @return order What was left to wait. Its `amount` is zero if everything traded.
     /// @return received What the trade paid out at once, after the fee.
     function place(Currency base, Currency quote, bool isBuy, uint256 amount, uint256 price)
         external
+        payable
         returns (Order memory order, uint256 received)
     {
-        (order, received) = _place(msg.sender, base, quote, isBuy, amount, price);
         (Currency input, Currency output) = isBuy ? (quote, base) : (base, quote);
+        if (msg.value != (input.isAddressZero() ? amount : 0)) revert WrongValue();
+        (order, received) = _place(msg.sender, base, quote, isBuy, amount, price);
         _run(Settlement(msg.sender, input, amount, output, received, ""));
     }
 
@@ -129,7 +133,8 @@ contract AsyncSwap is IUnlockCallback {
 
     /// @notice Trade with the orders waiting in the book, best price first, and leave nothing in it.
     /// @param isBuy    True to buy base with quote from the sell orders, false to sell base to the buy orders.
-    /// @param amountIn The most to pay. Only what trades is taken.
+    /// @param amountIn The most to pay. Only what trades is taken. To pay in ETH, send exactly this much, and what does
+    ///                 not trade comes back. With `data`, send none: see `IFiller`.
     /// @param limit    The worst price to accept, per level.
     /// @param data     If not empty, the caller gets the output first and `IFiller.onFill` runs before the input is
     ///                 pulled: it can sell the output anywhere to raise the payment.
@@ -137,12 +142,17 @@ contract AsyncSwap is IUnlockCallback {
     /// @return received Output received, after the fee.
     function fill(Currency base, Currency quote, bool isBuy, uint256 amountIn, uint256 limit, bytes calldata data)
         external
+        payable
         returns (uint256 paid, uint256 received)
     {
-        (paid, received) = _match(msg.sender, base, quote, isBuy, Math.min(amountIn, MAX_AMOUNT), limit);
-        if (paid == 0) return (0, 0);
         (Currency input, Currency output) = isBuy ? (quote, base) : (base, quote);
-        _run(Settlement(msg.sender, input, paid, output, received, data));
+        if (msg.value != (input.isAddressZero() && data.length == 0 ? amountIn : 0)) revert WrongValue();
+        (paid, received) = _match(msg.sender, base, quote, isBuy, Math.min(amountIn, MAX_AMOUNT), limit);
+        if (paid != 0) _run(Settlement(msg.sender, input, paid, output, received, data));
+        if (msg.value > paid) {
+            (bool ok,) = msg.sender.call{value: msg.value - paid}("");
+            if (!ok) revert RefundFailed();
+        }
     }
 
     // -------------------------------------------------------------------- fees
@@ -214,7 +224,6 @@ contract AsyncSwap is IUnlockCallback {
     {
         if (amount == 0) revert ZeroAmount();
         if (owner == address(0)) revert ZeroAddress();
-        if (base.isAddressZero() || quote.isAddressZero()) revert NativeNotSupported();
         uint32 slot = Book.toSlot(isBuy, price);
         if (Math.max(amount, _convert(!isBuy, amount, price, Math.Rounding.Ceil)) > MAX_AMOUNT) {
             revert AmountTooLarge();
@@ -328,10 +337,15 @@ contract AsyncSwap is IUnlockCallback {
         }
         if (s.data.length != 0) IFiller(s.account).onFill(s.input, s.output, s.paid, s.received, s.data);
         if (s.paid != 0) {
-            // A token that delivers less than `paid` leaves a debt, which reverts.
-            poolManager.sync(s.input);
-            IERC20(Currency.unwrap(s.input)).safeTransferFrom(s.account, address(poolManager), s.paid);
-            poolManager.settle();
+            // Anything short of `paid` leaves this contract in debt to the PoolManager, which reverts.
+            if (!s.input.isAddressZero()) {
+                poolManager.sync(s.input);
+                IERC20(Currency.unwrap(s.input)).safeTransferFrom(s.account, address(poolManager), s.paid);
+                poolManager.settle();
+            } else if (s.data.length == 0) {
+                poolManager.sync(s.input);
+                poolManager.settle{value: s.paid}(); // the caller's `msg.value`
+            }
             poolManager.mint(address(this), s.input.toId(), s.paid);
         }
     }

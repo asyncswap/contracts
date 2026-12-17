@@ -36,10 +36,12 @@ The contract is [`src/AsyncSwap.sol`](src/AsyncSwap.sol), and the queues and pri
 - **Prices** are in quote units per base unit, times 1e30, with at most 6 significant digits (250, or 1234.56).
 - **Amounts** are what you pay: quote for a buy, base for a sell.
 - **The pair's order matters.** (stock, USDC) and (USDC, stock) are separate books. Always put the stock first.
+- **ETH** is the zero address, as in Uniswap v4. Send it with `place` or `fill`; what `fill` doesn't use comes back.
 - **To change a price**, cancel and place again.
 
 **Fillers don't need money up front.** Pass `data` to `fill` and implement [`IFiller`](src/IFiller.sol): you get the tokens
-first, sell them anywhere, and then pay. The [tests](test/AsyncSwap.t.sol) include one that sells into a Uniswap pool.
+first, sell them anywhere, and then pay. If you owe ETH, pay it to the PoolManager with
+`settleFor{value: owed}(asyncSwap)`. The [tests](test/AsyncSwap.t.sol) include one that sells into a Uniswap pool.
 
 **It is also a Uniswap v4 hook.** In a pool that uses it, a swap with `hookData = abi.encode(owner, base, price)` places an
 order. What trades at once goes to `owner`, so the router's minimum output must be zero. A swap without hook data is a
@@ -47,7 +49,6 @@ normal Uniswap swap and does not use the book.
 
 ## What it leaves out
 
-- **ETH.** Use WETH.
 - **Tokens that charge a fee on transfer** can't be deposited.
 - **Token balances that rebase**, for example after a stock split. Orders do not adjust.
 - **Tokens with few decimals.** Amounts round by one unit, which is worth nothing with 6 decimals and a lot with 0.
@@ -78,6 +79,9 @@ SIDE=sell AMOUNT=100 PRICE=250.25 forge script script/02_PlaceOrder.s.sol --rpc-
 forge soldeer install
 forge test
 ```
+
+[`test/Reentrancy.t.sol`](test/Reentrancy.t.sol) calls back into the contract from flash fills, token transfers and ETH
+payouts, and checks that no function writes storage after it has called another contract.
 
 [`test/Differential.t.sol`](test/Differential.t.sol) runs the same actions on the real book and on a plain one that fills
 orders one at a time, and compares them after each. Forge picks the actions at random.

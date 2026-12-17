@@ -140,8 +140,12 @@ contract BookDifferential is Test {
 contract AsyncSwapDifferential is Test {
     Handler h;
 
+    function _eth() internal pure virtual returns (bool) {
+        return false;
+    }
+
     function setUp() public {
-        h = new Handler();
+        h = new Handler(_eth());
     }
 
     struct Act {
@@ -164,5 +168,11 @@ contract AsyncSwapDifferential is Test {
             h.check();
         }
         h.exitAll();
+    }
+}
+
+contract EthDifferential is AsyncSwapDifferential {
+    function _eth() internal pure override returns (bool) {
+        return true;
     }
 }

@@ -17,9 +17,14 @@ import {AsyncSwap, Order} from "src/AsyncSwap.sol";
 import {Book} from "src/Book.sol";
 import {IFiller} from "src/IFiller.sol";
 
+interface ITokenHook {
+    function onTokenMove() external;
+}
+
 contract Token is ERC20 {
     uint8 immutable DECIMALS;
     uint256 public burnBps;
+    address hook;
 
     constructor(uint8 d) ERC20("T", "T") {
         DECIMALS = d;
@@ -37,8 +42,16 @@ contract Token is ERC20 {
         burnBps = bps;
     }
 
+    /// @dev Like ERC-777: `who` is called before and after its tokens move, in or out.
+    function setHook(address who) external {
+        hook = who;
+    }
+
     function _update(address from, address to, uint256 value) internal override {
+        bool hooked = hook != address(0) && (from == hook || to == hook);
+        if (hooked) ITokenHook(hook).onTokenMove();
         super._update(from, to, value);
+        if (hooked) ITokenHook(hook).onTokenMove();
         if (burnBps != 0 && from != address(0) && to != address(0)) {
             super._update(to, address(0), value * burnBps / 1e4);
         }
@@ -54,6 +67,8 @@ contract PoolFiller is IFiller {
         (SWAP, PM) = (s, s.poolManager());
     }
 
+    receive() external payable {}
+
     function run(Currency base, Currency quote, bool isBuy, uint256 amountIn, uint256 limit, PoolKey calldata key)
         external
     {
@@ -68,8 +83,12 @@ contract PoolFiller is IFiller {
         uint160 limit = zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
         BalanceDelta d = PM.swap(key, SwapParams(zeroForOne, -int256(received), limit), "");
         PM.sync(output);
-        ERC20(Currency.unwrap(output)).transfer(address(PM), received);
-        PM.settle();
+        if (output.isAddressZero()) {
+            PM.settle{value: received}();
+        } else {
+            ERC20(Currency.unwrap(output)).transfer(address(PM), received);
+            PM.settle();
+        }
         PM.take(input, address(this), uint128(zeroForOne ? d.amount1() : d.amount0()));
     }
 }
@@ -106,6 +125,10 @@ contract NonPayer is IFiller {
         s.fill(base, quote, true, 1e18, type(uint256).max, "x");
     }
 
+    function sell(AsyncSwap s, Currency base, Currency quote) external {
+        s.fill(base, quote, false, 1 ether, 0, "x");
+    }
+
     function onFill(Currency, Currency, uint256, uint256, bytes calldata) external {}
 }
 
@@ -137,6 +160,11 @@ abstract contract Base is Test {
     address taker = makeAddr("taker");
 
     function _deploy() internal {
+        _deploy(false);
+    }
+
+    /// @param eth The base is ETH instead of `stock`.
+    function _deploy(bool eth) internal {
         pm = new PoolManager(address(this));
         address at =
             address(uint160(uint256(0x91) << 152) | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG);
@@ -144,12 +172,13 @@ abstract contract Base is Test {
         swap = AsyncSwap(at);
         stock = new Token(18);
         usdc = new Token(6);
-        (s, u) = (Currency.wrap(address(stock)), Currency.wrap(address(usdc)));
+        (s, u) = (Currency.wrap(eth ? address(0) : address(stock)), Currency.wrap(address(usdc)));
         _fund(maker);
         _fund(taker);
     }
 
     function _fund(address who) internal {
+        vm.deal(who, 1e32);
         stock.mint(who, 1e32);
         usdc.mint(who, 1e32);
         vm.startPrank(who);
@@ -158,13 +187,18 @@ abstract contract Base is Test {
         vm.stopPrank();
     }
 
+    /// @dev ETH to send with an order.
+    function _value(bool isBuy, uint256 amount) internal view returns (uint256) {
+        return s.isAddressZero() && !isBuy ? amount : 0;
+    }
+
     function _fee(uint256 x) internal pure returns (uint256) {
         return (x * 2 + 9999) / 10_000;
     }
 
     function _place(address who, bool isBuy, uint256 amount, uint256 price) internal returns (Order memory o) {
         vm.prank(who);
-        (o,) = swap.place(s, u, isBuy, amount, price);
+        (o,) = swap.place{value: _value(isBuy, amount)}(s, u, isBuy, amount, price);
     }
 
     function _left(Order memory o) internal view returns (uint256 left) {
@@ -445,8 +479,10 @@ contract AsyncSwapTest is Base {
         vm.startPrank(maker);
         vm.expectRevert(AsyncSwap.ZeroAmount.selector);
         swap.place(s, u, false, 0, P250);
-        vm.expectRevert(AsyncSwap.NativeNotSupported.selector);
-        swap.place(Currency.wrap(address(0)), u, false, 1, P250);
+        vm.expectRevert(AsyncSwap.WrongValue.selector);
+        swap.place{value: 1}(s, u, false, 1, P250);
+        vm.expectRevert(AsyncSwap.WrongValue.selector);
+        swap.fill{value: 1}(s, u, true, 1, P250, "");
         vm.expectRevert(AsyncSwap.AmountTooLarge.selector);
         swap.place(s, u, false, 1 << 127, P250);
         vm.expectRevert(AsyncSwap.AmountTooLarge.selector);
@@ -579,8 +615,8 @@ contract Handler is Base {
     uint256 public actions;
     mapping(bool => uint256) public crossed;
 
-    constructor() {
-        _deploy();
+    constructor(bool eth) {
+        _deploy(eth);
         who = [maker, taker, makeAddr("third")];
         _fund(who[2]);
     }
@@ -629,7 +665,7 @@ contract Handler is Base {
         uint256 amount = _amount(isBuy, a, kind);
         (uint256 paid, uint256 gross) = _plainMatch(isBuy, amount, _price(p));
         vm.prank(who[w % 3]);
-        (Order memory o, uint256 received) = swap.place(s, u, isBuy, amount, _price(p));
+        (Order memory o, uint256 received) = swap.place{value: _value(isBuy, amount)}(s, u, isBuy, amount, _price(p));
         assertEq(received, gross - _fee(gross), "place: received");
         assertEq(o.amount, amount - paid, "place: rest");
         if (o.amount != 0) book.push(Plain(o, o.amount, true));
@@ -640,17 +676,31 @@ contract Handler is Base {
     function fill(uint256 w, bool isBuy, uint256 a, uint256 p, uint256 kind) external {
         uint256 amount = _amount(isBuy, a, kind);
         (uint256 paid, uint256 gross) = _plainMatch(isBuy, amount, _price(p));
-        vm.prank(who[w % 3]);
-        (uint256 cost, uint256 received) = swap.fill(s, u, isBuy, amount, _price(p), "");
+        (uint256 cost, uint256 received) = _fillAs(who[w % 3], isBuy, amount, _price(p));
         assertEq(cost, paid, "fill: paid");
         assertEq(received, gross - _fee(gross), "fill: received");
         ++actions;
     }
 
+    /// @dev Also checks that exactly what `fill` reports has moved, after any refund.
+    function _fillAs(address by, bool isBuy, uint256 amount, uint256 limit)
+        internal
+        returns (uint256 cost, uint256 received)
+    {
+        uint256 hadS = s.balanceOf(by);
+        uint256 hadU = u.balanceOf(by);
+        vm.prank(by);
+        (cost, received) = swap.fill{value: _value(isBuy, amount)}(s, u, isBuy, amount, limit, "");
+        (uint256 wantS, uint256 wantU) = isBuy ? (hadS + received, hadU - cost) : (hadS - cost, hadU + received);
+        assertEq(s.balanceOf(by), wantS, "fill: base moved");
+        assertEq(u.balanceOf(by), wantU, "fill: quote moved");
+    }
+
     function claim(uint256 i) external {
         if (book.length == 0 || !book[i %= book.length].open) return;
+        bool done = book[i].left == 0; // a payout can call its owner, who can trade again before it returns
         swap.claim(book[i].order);
-        if (book[i].left == 0) book[i].open = false;
+        if (done) book[i].open = false;
         ++actions;
     }
 
@@ -694,6 +744,7 @@ contract Handler is Base {
         assertEq(a, ask == type(uint256).max ? 0 : ask, "best ask");
         assertGe(pm.balanceOf(address(swap), s.toId()), ds, "stock claims");
         assertGe(pm.balanceOf(address(swap), u.toId()), du, "usdc claims");
+        assertEq(address(swap).balance, 0, "ETH kept");
     }
 
     /// @dev Everyone can always leave, and nothing but rounding stays behind.
@@ -708,16 +759,20 @@ contract Handler is Base {
         // Each payment and each claim rounds by less than one unit of its token.
         assertLe(pm.balanceOf(address(swap), s.toId()), 25 * (actions + 1), "stock left");
         assertLe(pm.balanceOf(address(swap), u.toId()), 25 * (actions + 1), "usdc left");
-        assertEq(stock.balanceOf(address(pm)), pm.balanceOf(address(swap), s.toId()));
-        assertEq(usdc.balanceOf(address(pm)), pm.balanceOf(address(swap), u.toId()));
+        assertEq(s.balanceOf(address(pm)), pm.balanceOf(address(swap), s.toId()));
+        assertEq(u.balanceOf(address(pm)), pm.balanceOf(address(swap), u.toId()));
     }
 }
 
 contract AsyncSwapInvariants is Test {
     Handler h;
 
+    function _eth() internal pure virtual returns (bool) {
+        return false;
+    }
+
     function setUp() public {
-        h = new Handler();
+        h = new Handler(_eth());
         targetContract(address(h));
         bytes4[] memory f = new bytes4[](6);
         (f[0], f[1], f[2]) = (h.place.selector, h.place.selector, h.fill.selector);
@@ -732,4 +787,144 @@ contract AsyncSwapInvariants is Test {
     function afterInvariant() public {
         h.exitAll();
     }
+}
+
+contract AsyncSwapEthInvariants is AsyncSwapInvariants {
+    function _eth() internal pure override returns (bool) {
+        return true;
+    }
+}
+
+/// @dev Refuses ETH.
+contract NoReceive {
+    function fill(AsyncSwap swap, Currency quote, uint256 price) external payable {
+        swap.fill{value: msg.value}(Currency.wrap(address(0)), quote, false, msg.value, price, "");
+    }
+}
+
+contract EthTest is Base {
+    function setUp() public {
+        _deploy(true);
+    }
+
+    function test_sellEthAndBuyItBack() public {
+        uint256 had = maker.balance;
+        Order memory o = _place(maker, false, 10 ether, P250);
+        assertEq(had - maker.balance, 10 ether);
+        uint256 te = taker.balance;
+        vm.prank(taker);
+        swap.fill(s, u, true, 1_000e6, P250, "");
+        assertEq(taker.balance - te, 4 ether - _fee(4 ether));
+        vm.prank(maker);
+        swap.cancel(o);
+        assertEq(had - maker.balance, 4 ether);
+        swap.collect(s);
+        assertEq(safe.balance, _fee(4 ether));
+        assertEq(address(pm).balance + address(swap).balance, 0);
+    }
+
+    function test_whatDoesNotTradeIsRefunded() public {
+        Order memory o = _place(maker, true, 1_000e6, P250); // buys 4
+        uint256 te = taker.balance;
+        vm.prank(taker);
+        (uint256 paid,) = swap.fill{value: 10 ether}(s, u, false, 10 ether, P250, "");
+        assertEq(paid, 4 ether);
+        assertEq(te - taker.balance, 4 ether);
+        vm.prank(taker);
+        swap.fill{value: 10 ether}(s, u, false, 10 ether, P250, ""); // nothing left: all of it comes back
+        assertEq(te - taker.balance, 4 ether);
+        uint256 me = maker.balance;
+        swap.claim(o);
+        assertEq(maker.balance - me, 4 ether - _fee(4 ether));
+    }
+
+    function test_wrongValueOrRefusedRefundReverts() public {
+        _place(maker, true, 1_000e6, P250);
+        vm.startPrank(taker);
+        bytes4 wrong = AsyncSwap.WrongValue.selector;
+        vm.expectRevert(wrong);
+        swap.place(s, u, false, 1 ether, P250);
+        vm.expectRevert(wrong);
+        swap.place{value: 2 ether}(s, u, false, 1 ether, P250);
+        vm.expectRevert(wrong);
+        swap.place{value: 1}(s, u, true, 1e6, P250); // pays in USDC
+        vm.expectRevert(wrong);
+        swap.fill{value: 1 ether}(s, u, false, 2 ether, P250, "");
+        vm.expectRevert(wrong);
+        swap.fill{value: 1 ether}(s, u, false, 1 ether, P250, "x"); // a flash fill pays in its callback
+        NoReceive n = new NoReceive();
+        vm.expectRevert(AsyncSwap.RefundFailed.selector);
+        n.fill{value: 5 ether}(swap, u, P250); // only 4 trade
+        n.fill{value: 4 ether}(swap, u, P250);
+    }
+
+    /// @dev Inside a caller's own unlock, where it had begun to pay the PoolManager in another token.
+    function test_payEthWhileAnotherTokenIsSynced() public {
+        vm.deal(address(this), 1 ether);
+        pm.unlock("");
+        assertEq(swap.depth(s, u, false, P250), 1 ether);
+    }
+
+    function unlockCallback(bytes calldata) external returns (bytes memory) {
+        pm.sync(u);
+        swap.place{value: 1 ether}(s, u, false, 1 ether, P250);
+        return "";
+    }
+
+    function test_nothingElseAcceptsEth() public {
+        Order memory o = _place(maker, false, 1 ether, P250);
+        PoolKey memory key;
+        SwapParams memory p;
+        bytes[9] memory calls = [
+            bytes(""),
+            abi.encodeCall(swap.claim, (o)),
+            abi.encodeCall(swap.cancel, (o)),
+            abi.encodeCall(swap.collect, (s)),
+            abi.encodeCall(swap.status, (o)),
+            abi.encodeCall(swap.best, (s, u, false)),
+            abi.encodeCall(swap.depth, (s, u, false, P250)),
+            abi.encodeCall(swap.beforeSwap, (maker, key, p, "")),
+            abi.encodeCall(swap.unlockCallback, (""))
+        ];
+        for (uint256 i; i < calls.length; ++i) {
+            vm.prank(i == 2 ? maker : i > 6 ? address(pm) : taker);
+            vm.deal(address(pm), 2 ether);
+            (bool ok,) = address(swap).call{value: 1}(calls[i]);
+            assertFalse(ok, vm.toString(i));
+        }
+    }
+
+    function test_flashFillMustPayItsEth() public {
+        _place(maker, true, 1_000e6, P250);
+        _place(maker, false, 100 ether, 260e18); // others' ETH must not cover it
+        NonPayer n = new NonPayer();
+        vm.expectRevert(IPoolManager.CurrencyNotSettled.selector);
+        n.sell(swap, s, u);
+    }
+
+    function test_ethPool() public {
+        PoolKey memory key = PoolKey(s, u, 3000, 60, IHooks(address(swap)));
+        pm.initialize(key, TickMath.getSqrtPriceAtTick(0));
+        PoolModifyLiquidityTest lp = new PoolModifyLiquidityTest(pm);
+        PoolSwapTest router = new PoolSwapTest(pm);
+        _fund(address(this));
+        usdc.approve(address(lp), type(uint256).max);
+        usdc.approve(address(router), type(uint256).max);
+        lp.modifyLiquidity{value: 1e25}(key, ModifyLiquidityParams(-887220, 887220, 1e24, 0), "");
+
+        // A swap of ETH becomes an order.
+        SwapParams memory sell = SwapParams(true, -100 ether, TickMath.MIN_SQRT_PRICE + 1);
+        bytes memory hookData = abi.encode(maker, s, 0.99e30);
+        router.swap{value: 100 ether}(key, sell, PoolSwapTest.TestSettings(false, false), hookData);
+        Order memory o = Order(maker, s, u, false, 100 ether, 0.99e30, 1);
+        assertEq(_left(o), 100 ether);
+
+        // The pool's USDC buys it, with no money of the filler's own.
+        PoolFiller f = new PoolFiller(swap);
+        f.run(s, u, true, 59.4e18, 1e30, key);
+        assertEq(_left(o), 40 ether);
+        assertGt(usdc.balanceOf(address(f)), 0);
+    }
+
+    receive() external payable {}
 }

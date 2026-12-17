@@ -15,8 +15,8 @@ contract PlaceOrder is Step {
         uint256 amount = _amount(input);
 
         vm.startBroadcast();
-        _approve(input, address(swap), amount);
-        (order, received) = swap.place(base, quote, isBuy, amount, _price(base, quote));
+        uint256 value = _approve(input, address(swap), amount);
+        (order, received) = swap.place{value: value}(base, quote, isBuy, amount, _price(base, quote));
         vm.stopBroadcast();
 
         console.log("Received at once", received);

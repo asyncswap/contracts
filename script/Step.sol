@@ -14,7 +14,7 @@ import {Book} from "src/Book.sol";
 /// @notice What the numbered scripts share. They read their settings from the environment:
 ///
 ///         ASYNC_SWAP  the deployed contract
-///         BASE        the token being priced, for example the stock
+///         BASE        the token being priced, for example the stock. The zero address is ETH
 ///         QUOTE       the token it is priced in, for example USDC
 ///         SIDE        buy or sell, of BASE
 ///         AMOUNT      what you pay in whole tokens: QUOTE for a buy, BASE for a sell
@@ -58,11 +58,12 @@ abstract contract Step is Script {
     }
 
     function _decimals(Currency token) internal view returns (uint8) {
-        return IERC20Metadata(Currency.unwrap(token)).decimals();
+        return token.isAddressZero() ? 18 : IERC20Metadata(Currency.unwrap(token)).decimals();
     }
 
-    /// @dev Approves exactly `amount`, and only if needed.
-    function _approve(Currency token, address spender, uint256 amount) internal {
+    /// @dev Approves exactly `amount`, and only if needed. Returns the ETH to send with the call instead, if it is ETH.
+    function _approve(Currency token, address spender, uint256 amount) internal returns (uint256 value) {
+        if (token.isAddressZero()) return amount;
         IERC20Metadata erc20 = IERC20Metadata(Currency.unwrap(token));
         if (erc20.allowance(msg.sender, spender) < amount) SafeERC20.forceApprove(erc20, spender, amount);
     }

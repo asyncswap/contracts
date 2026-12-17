@@ -346,6 +346,27 @@ contract AsyncSwapTest is Base {
     }
 
     /// @dev The branches below were found untaken by `concolity coverage`.
+    function test_eventsAnIndexerNeeds() public {
+        Order memory o = Order(maker, s, u, false, 10e18, P250, 1);
+        bytes32 id = swap.orderId(o);
+        vm.expectEmit(address(swap));
+        emit AsyncSwap.OrderPlaced(id, maker, o);
+        _place(maker, false, 10e18, P250);
+        for (uint256 i = 1; i <= 2; ++i) {
+            vm.expectEmit(address(swap));
+            emit AsyncSwap.LevelFilled(s, u, taker, false, P250, i * 1e18, i * 250e6);
+            vm.prank(taker);
+            swap.fill(s, u, true, i * 250e6, P250, "");
+            vm.expectEmit(address(swap));
+            emit AsyncSwap.OrderClaimed(id, i * 250e6); // since the last claim, not in all
+            swap.claim(o);
+        }
+        vm.expectEmit(address(swap));
+        emit AsyncSwap.OrderCancelled(id, 7e18);
+        vm.prank(maker);
+        swap.cancel(o);
+    }
+
     function test_orderNeedsAnOwner() public {
         (Currency a, Currency b) = s < u ? (s, u) : (u, s);
         PoolKey memory key = PoolKey(a, b, 500, 10, IHooks(address(swap)));

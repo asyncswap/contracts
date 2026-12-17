@@ -6,9 +6,10 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {Script, console} from "forge-std/Script.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {IHooks} from "v4-core/interfaces/IHooks.sol";
+import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
 import {Currency} from "v4-core/types/Currency.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
-import {AsyncSwap, Order} from "src/AsyncSwap.sol";
+import {AsyncSwap, Claims, Order} from "src/AsyncSwap.sol";
 import {Book} from "src/Book.sol";
 
 /// @notice What the numbered scripts share. They read their settings from the environment:
@@ -19,6 +20,7 @@ import {Book} from "src/Book.sol";
 ///         SIDE        buy or sell, of BASE
 ///         AMOUNT      what you pay in whole tokens: QUOTE for a buy, BASE for a sell
 ///         PRICE       QUOTE per BASE in whole tokens, like 250 or 1234.56
+///         CLAIMS      none (the default), pay, receive or both: what moves as PoolManager claims instead of tokens
 abstract contract Step is Script {
     function _swap() internal view returns (AsyncSwap) {
         return AsyncSwap(vm.envAddress("ASYNC_SWAP"));
@@ -33,6 +35,15 @@ abstract contract Step is Script {
         bytes32 side = keccak256(bytes(vm.envString("SIDE")));
         isBuy = side == keccak256("buy");
         require(isBuy || side == keccak256("sell"), "SIDE must be buy or sell");
+    }
+
+    function _claims() internal view returns (Claims) {
+        bytes32 claims = keccak256(bytes(vm.envOr("CLAIMS", string("none"))));
+        if (claims == keccak256("pay")) return Claims.Pay;
+        if (claims == keccak256("receive")) return Claims.Receive;
+        if (claims == keccak256("both")) return Claims.Both;
+        require(claims == keccak256("none"), "CLAIMS must be none, pay, receive or both");
+        return Claims.None;
     }
 
     /// @dev PRICE in the contract's units.
@@ -66,6 +77,23 @@ abstract contract Step is Script {
         if (token.isAddressZero()) return amount;
         IERC20Metadata erc20 = IERC20Metadata(Currency.unwrap(token));
         if (erc20.allowance(msg.sender, spender) < amount) SafeERC20.forceApprove(erc20, spender, amount);
+    }
+
+    /// @dev Lets AsyncSwap take the payment, in tokens or in claims. Returns the ETH to send with the call.
+    function _approvePayment(AsyncSwap swap, Currency token, uint256 amount, Claims claims)
+        internal
+        returns (uint256 value)
+    {
+        if (claims == Claims.Pay || claims == Claims.Both) _approveClaims(swap, token, amount);
+        else return _approve(token, address(swap), amount);
+    }
+
+    function _approveClaims(AsyncSwap swap, Currency token, uint256 amount) internal {
+        IPoolManager pm = swap.poolManager();
+        if (!pm.isOperator(msg.sender, address(swap)) && pm.allowance(msg.sender, address(swap), token.toId()) < amount)
+        {
+            pm.approve(address(swap), token.toId(), amount);
+        }
     }
 
     /// @dev The pool of BASE and QUOTE that uses AsyncSwap as its hook.

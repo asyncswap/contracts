@@ -45,6 +45,7 @@ struct Order {
     bool isBuy;
     uint128 amount; // what was left to wait
     uint256 price;
+    bool receiveClaims; // how its owner is paid
     uint32 index; // its place in the queue at this price
 }
 ```
@@ -69,9 +70,10 @@ Its id is `keccak256(abi.encode(order))`.
 AsyncSwap is also a Uniswap v4 hook. In a pool that uses it, an exact-input swap with this hook data places an order:
 
 ```solidity
-hookData = abi.encode(owner, base, price);
+hookData = abi.encode(owner, base, price, receiveClaims);
 ```
 
+- `receiveClaims` is `false` to pay the owner in tokens or ETH, and `true` for [claims](trade.md#trade-in-claims).
 - The order belongs to `owner`, who also receives whatever trades at once.
 - The swapper receives nothing, so set the router's minimum output to zero. The order's price is the protection.
 - Exact-output swaps revert.
@@ -81,5 +83,6 @@ hookData = abi.encode(owner, base, price);
 
 - Swapping the two tokens, which opens a different book.
 - Using the token's decimals for `price` instead of the formula above.
-- Sending ETH that doesn't match: `place` needs exactly `amount`, and `fill` needs exactly `amountIn`, or none for a flash fill. Anything else reverts with `WrongValue`.
+- Sending ETH that doesn't match: `place` needs exactly `amount`, and `fill` needs exactly `amountIn`, or none for a flash fill or when paying in claims. Anything else reverts with `WrongValue`.
+- Showing only token balances to someone who trades in claims. Add their PoolManager `balanceOf`.
 - Waiting for proceeds without calling `claim`.

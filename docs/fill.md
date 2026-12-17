@@ -4,11 +4,12 @@ Fillers trade with the orders waiting in the book. You can use your own money, o
 
 ## Fill with your own money
 
-Call `fill(base, quote, isBuy, amountIn, limit, data)` with empty `data`.
+Call `fill(base, quote, isBuy, amountIn, limit, claims, data)` with empty `data`.
 
 - `isBuy` is **your** side: `true` buys from the sell orders.
 - `amountIn` is the most you will pay. Only what trades is taken.
 - `limit` is the worst price you accept.
+- `claims` picks tokens or [PoolManager claims](trade.md#trade-in-claims), for paying and for being paid.
 
 It starts at the best price and works down until your money or the orders within your limit run out. It returns what you paid and what you received after the 0.02% fee. If nothing is within your limit, it returns zeros instead of failing.
 
@@ -51,7 +52,9 @@ poolManager.settleFor{value: owed}(msg.sender);
 
 **If you receive ETH**, your contract needs a `receive` function.
 
-The [tests](../test/AsyncSwap.t.sol) have a working filler, `PoolFiller`, that pays with a Uniswap pool's liquidity.
+**With claims**, the output arrives and the payment is pulled as PoolManager claims, so no token or ETH has to move. Inside the callback you can burn and mint claims on the PoolManager to pay for a swap. This is the cheapest way to fill against a Uniswap pool, and it works the same for ETH.
+
+The [tests](../test/AsyncSwap.t.sol) have a working filler, `PoolFiller`, that pays with a Uniswap pool's liquidity. `ClaimsFiller` pays in claims.
 
 ## Earn from the book
 

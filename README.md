@@ -27,24 +27,28 @@ The contract is [`src/AsyncSwap.sol`](src/AsyncSwap.sol), and the queues and pri
 
 | Function | Who | What it does |
 | --- | --- | --- |
-| `place(base, quote, isBuy, amount, price)` | Maker | Trades what it can, and leaves the rest in the book |
-| `fill(base, quote, isBuy, amountIn, limit, data)` | Anyone | Trades with the book and leaves nothing in it |
+| `place(base, quote, isBuy, amount, price, claims)` | Maker | Trades what it can, and leaves the rest in the book |
+| `fill(base, quote, isBuy, amountIn, limit, claims, data)` | Anyone | Trades with the book and leaves nothing in it |
 | `claim(order)` | Anyone | Pays the order's owner for what has sold |
 | `cancel(order)` | Maker | Returns what is left and pays what has sold |
+| `redeem(currency, amount)` | Anyone | Turns your PoolManager claims into tokens or ETH |
 | `collect(currency)` | Anyone | Sends fees to the fixed fee recipient |
 
 - **Prices** are in quote units per base unit, times 1e30, with at most 6 significant digits (250, or 1234.56).
 - **Amounts** are what you pay: quote for a buy, base for a sell.
 - **The pair's order matters.** (stock, USDC) and (USDC, stock) are separate books. Always put the stock first.
 - **ETH** is the zero address, as in Uniswap v4. Send it with `place` or `fill`; what `fill` doesn't use comes back.
+- **Claims.** Each side of a trade can move as Uniswap v4 ERC-6909 claims instead of tokens: `claims` is `None`, `Pay`,
+  `Receive` or `Both`. Trading in claims costs about 40% less gas and calls nobody's code. Approve AsyncSwap on the
+  PoolManager to pay with them.
 - **To change a price**, cancel and place again.
 
 **Fillers don't need money up front.** Pass `data` to `fill` and implement [`IFiller`](src/IFiller.sol): you get the tokens
 first, sell them anywhere, and then pay. If you owe ETH, pay it to the PoolManager with
 `settleFor{value: owed}(asyncSwap)`. The [tests](test/AsyncSwap.t.sol) include one that sells into a Uniswap pool.
 
-**It is also a Uniswap v4 hook.** In a pool that uses it, a swap with `hookData = abi.encode(owner, base, price)` places an
-order. What trades at once goes to `owner`, so the router's minimum output must be zero. A swap without hook data is a
+**It is also a Uniswap v4 hook.** In a pool that uses it, a swap with `hookData = abi.encode(owner, base, price,
+receiveClaims)` places an order. What trades at once goes to `owner`, so the router's minimum output must be zero. A swap without hook data is a
 normal Uniswap swap and does not use the book.
 
 ## What it leaves out
@@ -67,6 +71,9 @@ One per step. Settings come from the environment, in whole tokens, and are descr
 | `04_FillOrder` | `SIDE`, `AMOUNT`, `PRICE` |
 | `05_ClaimOrder` | `ORDER_BLOCK`, the block the order was placed in. Not `BASE` or `QUOTE` |
 | `06_CancelOrder` | `ORDER_BLOCK`. Not `BASE` or `QUOTE` |
+| `07_Redeem` | `TOKEN`, and `AMOUNT` unless you want all of it. Not `BASE` or `QUOTE` |
+
+`CLAIMS=pay`, `receive` or `both` makes steps 02 and 04 use claims. Step 03 takes only `receive`.
 
 ```sh
 export ASYNC_SWAP=0x… BASE=0x… QUOTE=0x…

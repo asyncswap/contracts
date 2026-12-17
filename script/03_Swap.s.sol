@@ -3,7 +3,7 @@ pragma solidity 0.8.26;
 
 import {Currency} from "v4-core/types/Currency.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
-import {AsyncSwap} from "src/AsyncSwap.sol";
+import {AsyncSwap, Claims} from "src/AsyncSwap.sol";
 import {Step, console} from "./Step.sol";
 
 interface IPermit2 {
@@ -16,7 +16,7 @@ interface IUniversalRouter {
 }
 
 /// @notice Places the same order as step 02, but as a Uniswap swap through the Universal Router and the pool of step 01.
-///         This is how other apps can send orders here. What trades at once goes to you, not to the router.
+///         This is how other apps can send orders here. Of CLAIMS, only `receive` applies. What trades at once goes to you, not to the router.
 contract Swap is Step {
     IPermit2 constant PERMIT2 = IPermit2(0x000000000022D473030F116dDEE9F6B43aC78BA3);
 
@@ -43,7 +43,12 @@ contract Swap is Step {
         // The order's price protects you, so the swap itself asks for no minimum.
         params[0] = abi.encode(
             ExactInputSingle(
-                key, input == key.currency0, uint128(amount), 0, 0, abi.encode(msg.sender, base, _price(base, quote))
+                key,
+                input == key.currency0,
+                uint128(amount),
+                0,
+                0,
+                abi.encode(msg.sender, base, _price(base, quote), _claims() == Claims.Receive)
             )
         );
         params[1] = abi.encode(input, amount);

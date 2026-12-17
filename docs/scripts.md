@@ -18,7 +18,9 @@ Use the zero address as `BASE` to trade ETH.
 | Fill orders | `SIDE=buy AMOUNT=20000 PRICE=251 forge script script/04_FillOrder.s.sol $WALLET` |
 | Claim | `ORDER_BLOCK=<block> forge script script/05_ClaimOrder.s.sol $WALLET` |
 | Cancel | `ORDER_BLOCK=<block> forge script script/06_CancelOrder.s.sol $WALLET` |
+| Redeem claims | `TOKEN=0x… forge script script/07_Redeem.s.sol $WALLET` |
 
+- **To use claims**, add `CLAIMS=pay`, `receive` or `both` when you place or fill. Through Uniswap, only `receive` works. See [trade in claims](trade.md#trade-in-claims).
 - **`AMOUNT` is what you pay**, in whole tokens: quote for a buy, base for a sell.
 - **The pool is only needed for step 03.** The order book needs no setup.
 - **`ORDER_BLOCK`** is the block the order was placed in. Forge prints it after broadcasting. If that block has several orders, the script lists their ids: set `ORDER_ID` to yours.

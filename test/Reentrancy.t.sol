@@ -9,7 +9,7 @@ import {TickMath} from "v4-core/libraries/TickMath.sol";
 import {PoolSwapTest} from "v4-core/test/PoolSwapTest.sol";
 import {Currency} from "v4-core/types/Currency.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
-import {AsyncSwap, Order} from "src/AsyncSwap.sol";
+import {AsyncSwap, Claims, Order} from "src/AsyncSwap.sol";
 import {IFiller} from "src/IFiller.sol";
 import {Base, Handler, ITokenHook} from "./AsyncSwap.t.sol";
 
@@ -31,6 +31,7 @@ contract Attacker is Handler, IFiller, ITokenHook {
 
     constructor(bool eth) Handler(eth) {
         _fund(address(this));
+        _fundClaims(address(this));
         who[2] = address(this);
     }
 
@@ -39,24 +40,40 @@ contract Attacker is Handler, IFiller, ITokenHook {
         Act calldata a = acts[at];
         uint256 amount = _amount(a.isBuy, a.amount, a.who);
         (uint256 paid, uint256 gross) = _plainMatch(a.isBuy, amount, _price(a.price));
-        (uint256 cost, uint256 received) = swap.fill(s, u, a.isBuy, amount, _price(a.price), abi.encode(acts, at + 1));
+        (uint256 cost, uint256 received) =
+            _flash(a.isBuy, amount, _price(a.price), _mode(a.who), abi.encode(acts, at + 1));
         assertEq(cost, paid, "flash: paid");
         assertEq(received, gross - _fee(gross), "flash: received");
     }
 
+    function _flash(bool isBuy, uint256 amount, uint256 limit, Claims claims, bytes memory rest)
+        internal
+        returns (uint256, uint256)
+    {
+        bool payClaims = claims == Claims.Pay || claims == Claims.Both;
+        return swap.fill(s, u, isBuy, amount, limit, claims, abi.encode(rest, payClaims));
+    }
+
+    /// @dev A payout can call its owner, who trades before it returns. Its balances then can't be checked
+    ///      here, and `check` and `exitAll` do it instead.
+    function _paidOut(Order memory o, uint256[4] memory had, uint256 left, uint256 due) internal view override {
+        if (hookActs.length == 0 && hookRuns == 0) super._paidOut(o, had, left, due);
+    }
+
     function onFill(Currency input, Currency, uint256 owed, uint256, bytes calldata data) external {
         require(msg.sender == address(swap));
-        (Act[] memory acts, uint256 at) = abi.decode(data, (Act[], uint256));
+        (bytes memory rest, bool payClaims) = abi.decode(data, (bytes, bool));
+        (Act[] memory acts, uint256 at) = abi.decode(rest, (Act[], uint256));
         if (++depthNow > deepest) deepest = depthNow;
         _run(acts, at);
         --depthNow;
-        if (input.isAddressZero()) pm.settleFor{value: owed}(address(swap));
+        if (input.isAddressZero() && !payClaims) pm.settleFor{value: owed}(address(swap));
     }
 
     /// @dev Sells `amount` of base from this contract, without comparing balances: the refund re-enters.
     function fillRaw(uint256 amount) external {
         (uint256 paid,) = _plainMatch(false, amount, _price(0));
-        (uint256 cost,) = swap.fill{value: _value(false, amount)}(s, u, false, amount, _price(0), "");
+        (uint256 cost,) = swap.fill{value: _value(false, amount)}(s, u, false, amount, _price(0), Claims.None, "");
         assertEq(cost, paid);
     }
 
@@ -251,9 +268,9 @@ contract OrderOfEffectsTest is Base {
         stock.approve(address(swap), type(uint256).max);
         usdc.approve(address(swap), type(uint256).max);
         _place(maker, false, 10e18, P250);
-        (mine,) = swap.place(s, u, true, 2_490e6, 249e18);
+        (mine,) = swap.place(s, u, true, 2_490e6, 249e18, Claims.None);
         vm.prank(taker);
-        swap.fill{value: _value(false, 4e18)}(s, u, false, 4e18, 249e18, "");
+        swap.fill{value: _value(false, 4e18)}(s, u, false, 4e18, 249e18, Claims.None, "");
     }
 
     function _check(string memory what) internal {
@@ -278,7 +295,7 @@ contract OrderOfEffectsTest is Base {
 
     function test_writesComeBeforeOutsideCalls() public {
         vm.startStateDiffRecording();
-        swap.place(s, u, true, 5_000e6, P250); // trades and rests
+        swap.place(s, u, true, 5_000e6, P250, Claims.None); // trades and rests
         _check("place");
 
         vm.startStateDiffRecording();
@@ -286,16 +303,16 @@ contract OrderOfEffectsTest is Base {
         _check("claim");
 
         vm.prank(taker);
-        swap.fill{value: _value(false, 30e18)}(s, u, false, 30e18, P250, ""); // empties the better level
+        swap.fill{value: _value(false, 30e18)}(s, u, false, 30e18, P250, Claims.None, ""); // empties the better level
         vm.prank(taker);
-        swap.fill{value: _value(false, 1e18)}(s, u, false, 1e18, 249e18, "");
+        swap.fill{value: _value(false, 1e18)}(s, u, false, 1e18, 249e18, Claims.None, "");
         vm.startStateDiffRecording();
         swap.cancel(mine); // pays both what sold and what is left
         _check("cancel");
 
         _place(maker, true, 2_490e6, 249e18);
         vm.startStateDiffRecording();
-        swap.fill{value: _value(false, 1e18)}(s, u, false, 1e18, 249e18, "");
+        swap.fill{value: _value(false, 1e18)}(s, u, false, 1e18, 249e18, Claims.None, "");
         _check("fill");
 
         vm.startStateDiffRecording();
@@ -311,7 +328,7 @@ contract OrderOfEffectsTest is Base {
             SwapParams(x == s, -20e18, x == s ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1);
         vm.startStateDiffRecording();
         router.swap{value: _value(false, 20e18)}(
-            key, sell, PoolSwapTest.TestSettings(false, false), abi.encode(address(this), s, 249e18)
+            key, sell, PoolSwapTest.TestSettings(false, false), abi.encode(address(this), s, 249e18, false)
         );
         _check("swap");
     }

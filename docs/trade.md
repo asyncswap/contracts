@@ -4,7 +4,7 @@ Say what you want to buy or sell and your price. Your order trades at once with 
 
 ## Place an order
 
-Call `place(base, quote, isBuy, amount, price)`.
+Call `place(base, quote, isBuy, amount, price, claims)`.
 
 | Input | What it means |
 | --- | --- |
@@ -13,6 +13,7 @@ Call `place(base, quote, isBuy, amount, price)`.
 | `isBuy` | `true` to buy `base`, `false` to sell it |
 | `amount` | What you pay: `quote` for a buy, `base` for a sell |
 | `price` | The worst price you accept. See [how prices are written](integrate.md#prices) |
+| `claims` | `None` to use tokens. See [trade in claims](#trade-in-claims) |
 
 Approve the AsyncSwap contract to spend the token first. To pay in ETH, use the zero address as the token and send exactly `amount` with the call.
 
@@ -41,6 +42,24 @@ Call `cancel(order)` at any time. You get back what hasn't sold, and you are pai
 To change your price, cancel and place a new order. It joins the back of the queue at its new price.
 
 Orders don't expire.
+
+## Trade in claims
+
+If you trade often, you can leave your money in Uniswap's PoolManager between trades. The PoolManager gives you a balance for it, called ERC-6909 claims. One claim is always worth one unit of the token or ETH behind it.
+
+| `claims` | You pay with | You are paid in |
+| --- | --- | --- |
+| `None` | Tokens or ETH | Tokens or ETH |
+| `Receive` | Tokens or ETH | Claims |
+| `Pay` | Claims | Tokens or ETH |
+| `Both` | Claims | Claims |
+
+A usual path is to start with `Receive`, keep trading with `Both`, and finish with `redeem(currency, amount)`, which turns claims into tokens or ETH.
+
+- **It is cheaper.** In our tests a fill took about 102,000 gas instead of 170,000, and a claim 67,000 instead of 109,000.
+- **Approve once.** Call `setOperator(asyncSwap, true)` on the PoolManager, or `approve` for an exact amount. An operator can move all your claims.
+- **An order keeps its choice.** How it pays you is fixed when you place it, for proceeds and for what comes back if you cancel. The person calling `claim` can't change it.
+- **Most wallets don't show claims.** Read `balanceOf(you, id)` on the PoolManager. The id is the token's address as a number, and 0 for ETH.
 
 ## Fees
 

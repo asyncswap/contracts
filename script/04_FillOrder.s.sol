@@ -2,7 +2,7 @@
 pragma solidity 0.8.26;
 
 import {Currency} from "v4-core/types/Currency.sol";
-import {AsyncSwap} from "src/AsyncSwap.sol";
+import {AsyncSwap, Claims} from "src/AsyncSwap.sol";
 import {Step, console} from "./Step.sol";
 
 /// @notice Trades with the orders waiting in the book, best price first, paying up to AMOUNT at PRICE or better.
@@ -14,10 +14,11 @@ contract FillOrder is Step {
         bool isBuy = _isBuy();
         Currency input = isBuy ? quote : base;
         uint256 amount = _amount(input);
+        Claims claims = _claims();
 
         vm.startBroadcast();
-        uint256 value = _approve(input, address(swap), amount);
-        (paid, received) = swap.fill{value: value}(base, quote, isBuy, amount, _price(base, quote), "");
+        uint256 value = _approvePayment(swap, input, amount, claims);
+        (paid, received) = swap.fill{value: value}(base, quote, isBuy, amount, _price(base, quote), claims, "");
         vm.stopBroadcast();
 
         require(paid != 0, "nothing in the book at PRICE or better");

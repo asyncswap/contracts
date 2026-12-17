@@ -17,6 +17,8 @@ Tokens and ETH payouts can run other people's code, and a flash fill does so on 
 1. **The contract updates its own records before it calls anyone.** By the time other code runs, the fill, claim or cancel is already recorded, so it can't happen twice.
 2. **The PoolManager settles the bill.** If the contract is owed anything when the transaction ends, everything reverts.
 
+[Claims](trade.md#trade-in-claims) avoid the question: moving them runs nobody's code. A payment in claims can only come from the caller's own balance, and approving AsyncSwap never lets anyone else spend yours.
+
 There is no reentrancy lock, because fillers are allowed to trade inside a callback.
 
 ## How it is tested
@@ -28,7 +30,7 @@ There is no reentrancy lock, because fillers are allowed to trade inside a callb
 | [Order of effects](../test/Reentrancy.t.sol) | No function writes storage after it has called another contract |
 | [Solvency](../test/AsyncSwap.t.sol) | After long random sequences, every deposit is backed and everyone can leave |
 
-The comparisons run with a token and with ETH. [Concolity](https://github.com/asyncswap/concolity) also solves for inputs that reach branches random tests miss.
+The comparisons run with a token and with ETH, and mix payments in tokens and in claims. [Concolity](https://github.com/asyncswap/concolity) also solves for inputs that reach branches random tests miss.
 
 Tests show that bugs weren't found, not that there are none.
 

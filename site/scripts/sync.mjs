@@ -31,10 +31,10 @@ const routes = {
 
 // One-line summaries for the generated guides: vocs reads them from frontmatter into llms.txt.
 const descriptions = {
-  '/trade': 'Place a buy or sell order at your price, get paid, cancel, and what it costs.',
+  '/trade': 'Place a buy or sell order at your price, get paid, cancel, trade in PoolManager claims, and what it costs.',
   '/fill': 'Fill waiting orders with your own money or with a flash fill, in tokens or ETH.',
   '/integrate': 'Prices, pairs, read calls, the events that rebuild the book, Uniswap hook data and common mistakes.',
-  '/scripts': 'One script per step: deploy, create a pool, place, swap, fill, claim and cancel.',
+  '/scripts': 'One script per step: deploy, create a pool, place, swap, fill, claim, cancel and redeem.',
   '/protocol': 'How one fill clears thousands of orders, where the money is held, and how amounts round.',
   '/deployments': 'Not deployed yet. Testnet addresses of the previous version, and faucets. Also at /deployments.json.',
   '/governance': 'The ASWAP governance token: one address on Base, Ethereum, Optimism and Unichain, fixed 1B supply, bridging routes, delegation and voting, permits and migration from the previous token.',

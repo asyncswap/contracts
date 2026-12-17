@@ -7,9 +7,9 @@ frozen here before an audit begins.
 
 | File | Lines | What it does |
 | --- | --- | --- |
-| [`src/AsyncSwap.sol`](../src/AsyncSwap.sol) | 352 | Orders, matching, claims, fees, settlement and the Uniswap v4 hook |
+| [`src/AsyncSwap.sol`](../src/AsyncSwap.sol) | 408 | Orders, matching, claims, fees, settlement and the Uniswap v4 hook |
 | [`src/Book.sol`](../src/Book.sol) | 130 | Price slots, the queue at each price, and the best-price bitmap |
-| [`src/IFiller.sol`](../src/IFiller.sol) | 12 | The flash-fill callback |
+| [`src/IFiller.sol`](../src/IFiller.sol) | 13 | The flash-fill callback |
 
 Solidity 0.8.26, optimizer on with 10,000 runs. It builds on Uniswap v4's `PoolManager` and OpenZeppelin's `SafeERC20`
 and `Math`.
@@ -26,11 +26,15 @@ and `Math`.
 6. **Safe to re-enter.** No function writes storage after it calls another contract.
 7. **No ETH left behind.** The contract's own ETH balance is zero after every transaction, apart from ETH forced into it.
 
+8. **Claims are the caller's own.** Paying or redeeming in claims only ever spends the caller's balance, and an order always
+   pays in the form its owner chose.
+
 ## Worth a close look
 
 - Rounding across `_match` and `_claim`, where payments round up and proceeds round down.
 - `Book.push` and `Book.remove`: the Fenwick tree as the queue grows and orders leave it.
 - `_run` inside someone else's unlock, where settlement is only checked when the outer unlock ends.
+- `_run` when only claims move: it settles with no unlock, so nothing checks for debts afterwards.
 - A flash fill that owes ETH, which the filler settles on the contract's behalf.
 - The `unchecked`-free arithmetic at the top of the 128-bit range.
 

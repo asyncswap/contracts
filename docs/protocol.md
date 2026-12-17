@@ -41,7 +41,10 @@ Deposits sit in Uniswap v4's PoolManager, and AsyncSwap holds them as ERC-6909 c
 | `fill` | The output goes to the filler, then their payment goes in |
 | `claim` | The proceeds go to the order's owner |
 | `cancel` | What is left, and any proceeds, go to the owner |
+| `redeem` | Your claims become tokens or ETH |
 | `collect` | Fees go to the fixed fee recipient |
+
+Anyone can also [trade in claims](trade.md#trade-in-claims). Then only balances inside the PoolManager change: no token moves, and no other code runs.
 
 If a token delivers less than it should, or a filler doesn't pay, the PoolManager sees the debt and the whole transaction reverts.
 

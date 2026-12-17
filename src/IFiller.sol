@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
-import {Order} from "./AsyncSwap.sol";
+import {Currency} from "v4-core/types/Currency.sol";
 
-/// @notice Implement this to fill an order with the order's own tokens.
+/// @notice Implement this to pay for a fill with the tokens it buys.
 interface IFiller {
-    /// @notice Called by AsyncSwap after `received` of the order's input arrives and before `owed` of its output is
-    ///         pulled. Check that `msg.sender` is AsyncSwap. The PoolManager is unlocked, so v4 swaps work here directly.
-    function onFill(Order calldata order, uint256 received, uint256 owed, bytes calldata data) external;
+    /// @notice Called by AsyncSwap after `received` of `output` arrives and before `owed` of `input` is pulled.
+    ///         Check that `msg.sender` is AsyncSwap. The PoolManager is unlocked, so v4 swaps work here directly.
+    function onFill(Currency input, Currency output, uint256 owed, uint256 received, bytes calldata data) external;
 }

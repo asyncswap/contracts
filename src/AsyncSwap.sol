@@ -12,69 +12,73 @@ import {TransientStateLibrary} from "v4-core/libraries/TransientStateLibrary.sol
 import {BeforeSwapDelta, BeforeSwapDeltaLibrary, toBeforeSwapDelta} from "v4-core/types/BeforeSwapDelta.sol";
 import {Currency} from "v4-core/types/Currency.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
+import {Book} from "./Book.sol";
 import {IFiller} from "./IFiller.sol";
 
-/// @notice An offer to sell `amountIn` of `input` for at least `amountOut` of `output`. The terms never change.
+/// @notice A resting order: a buy deposits `amount` of quote, a sell deposits `amount` of base. The terms never change.
 struct Order {
     address owner;
-    Currency input;
-    Currency output;
-    uint128 amountIn;
-    uint128 amountOut;
-    uint256 nonce; // assigned by the contract, so no two orders share an id
+    Currency base;
+    Currency quote;
+    bool isBuy;
+    uint128 amount;
+    uint256 price; // quote units per base unit, times 1e30, for both sides
+    uint32 index; // place in the queue at this price, so no two orders share an id
 }
 
 /// @title AsyncSwap
-/// @notice Peer-to-peer limit orders. A maker deposits tokens at a price; anyone can fill all or part of the order at
-///         that price; the maker can cancel what is left. Deposits are held as Uniswap v4 PoolManager claims.
+/// @notice A peer-to-peer order book. A new order trades with the best opposite orders first, and what is left waits in
+///         the book. Filling a whole price level costs the same for one order as for thousands. Makers collect what they
+///         sold with `claim`, which anyone can call for them. Deposits are held as Uniswap v4 PoolManager claims.
 ///
-///         It is also a v4 hook: a swap in one of its pools with `hookData = abi.encode(owner, amountOut)` becomes an
+///         It is also a v4 hook: a swap in one of its pools with `hookData = abi.encode(owner, base, price)` becomes an
 ///         order instead of trading. A swap without hook data trades against the pool's liquidity as usual.
 ///
-/// @dev ERC20 only (use WETH for ETH). Tokens that take a fee on transfer can't be deposited.
+/// @dev ERC20 only (use WETH for ETH). Tokens that take a fee on transfer can't be deposited. Amounts round by one unit
+///      of the token, in the book's favor. (base, quote) and (quote, base) are separate books.
 contract AsyncSwap is IUnlockCallback {
+    using Book for Book.Side;
     using SafeERC20 for IERC20;
     using TransientStateLibrary for IPoolManager;
 
     /// @notice Fee on what each side receives: 0.02%, rounded up.
     uint256 public constant FEE_BPS = 2;
+    /// @dev PoolManager deltas are int128.
+    uint256 private constant MAX_AMOUNT = uint128(type(int128).max);
 
     IPoolManager public immutable poolManager;
     address public immutable feeRecipient;
 
-    /// @notice Input still for sale, by order id. Zero once an order is filled or cancelled.
-    mapping(bytes32 id => uint256) public remaining;
+    mapping(Currency base => mapping(Currency quote => mapping(bool isBuy => Book.Side))) private _books;
+    /// @dev Zero for an order that is closed, otherwise one more than the proceeds already claimed, before fees.
+    mapping(bytes32 id => uint256) private _claimed;
     /// @notice Fees waiting for `collect`.
     mapping(Currency => uint256) public fees;
-    uint256 public orderCount;
 
-    event OrderPlaced(
-        bytes32 indexed id,
-        address indexed owner,
-        Currency indexed input,
-        Currency output,
-        uint128 amountIn,
-        uint128 amountOut,
-        uint256 nonce
+    event OrderPlaced(bytes32 indexed id, address indexed owner, Order order);
+    event OrderCancelled(bytes32 indexed id, uint256 amount);
+    /// @notice `proceeds` is before the fee.
+    event OrderClaimed(bytes32 indexed id, uint256 proceeds);
+    /// @notice The front `amount` of the queue of `isBuy` orders at `price` was sold to `taker` for `paid`.
+    event LevelFilled(
+        Currency indexed base,
+        Currency indexed quote,
+        address indexed taker,
+        bool isBuy,
+        uint256 price,
+        uint256 amount,
+        uint256 paid
     );
-    event OrderFilled(bytes32 indexed id, address indexed filler, uint256 amountIn, uint256 amountOut);
-    event OrderCancelled(bytes32 indexed id, uint256 amountIn);
 
     error ZeroAmount();
     error AmountTooLarge();
     error ZeroAddress();
     error NativeNotSupported();
     error ExactInputOnly();
+    error WrongBase();
     error OrderClosed();
     error NotOrderOwner();
     error NotPoolManager();
-
-    enum Action {
-        Place,
-        Fill,
-        Cancel,
-        Collect
-    }
 
     constructor(IPoolManager _poolManager, address _feeRecipient) {
         if (_feeRecipient == address(0)) revert ZeroAddress();
@@ -88,47 +92,57 @@ contract AsyncSwap is IUnlockCallback {
 
     // ------------------------------------------------------------------ makers
 
-    /// @notice Deposit `amountIn` of `input` and offer it for `amountOut` of `output`. Needs an approval to this contract.
-    function place(Currency input, Currency output, uint256 amountIn, uint256 amountOut)
+    /// @notice Buy or sell `base` for `amount` of what you deposit: quote for a buy, base for a sell. Trades at once with
+    ///         every opposite order at `price` or better, at their prices; the rest waits. Needs an approval.
+    /// @return order What was left to wait. Its `amount` is zero if everything traded.
+    /// @return received What the trade paid out at once, after the fee.
+    function place(Currency base, Currency quote, bool isBuy, uint256 amount, uint256 price)
         external
-        returns (Order memory order)
+        returns (Order memory order, uint256 received)
     {
-        order = _open(msg.sender, input, output, amountIn, amountOut);
-        _run(Action.Place, abi.encode(msg.sender, input, amountIn));
+        (order, received) = _place(msg.sender, base, quote, isBuy, amount, price);
+        (Currency input, Currency output) = isBuy ? (quote, base) : (base, quote);
+        _run(Settlement(msg.sender, input, amount, output, received, ""));
     }
 
-    /// @notice Take back everything still unfilled. Owner only.
+    /// @notice Pay an order's owner for what has sold since the last claim. Anyone can call it.
+    function claim(Order calldata order) external {
+        _claim(order, _sold(order), false);
+    }
+
+    /// @notice Take back what has not sold, and claim what has. Owner only.
     function cancel(Order calldata order) external {
         if (msg.sender != order.owner) revert NotOrderOwner();
-        bytes32 id = orderId(order);
-        uint256 amount = remaining[id];
-        if (amount == 0) revert OrderClosed();
-        delete remaining[id];
-        emit OrderCancelled(id, amount);
-        _run(Action.Cancel, abi.encode(order.owner, order.input, amount));
+        uint256 sold = _sold(order);
+        uint256 left = order.amount - sold;
+        if (left != 0) {
+            _books[order.base][order.quote][order.isBuy].remove(
+                Book.toSlot(order.isBuy, order.price), order.index, uint128(left)
+            );
+        }
+        emit OrderCancelled(orderId(order), left);
+        _claim(order, sold, true);
+        _pay(order.owner, order.isBuy ? order.quote : order.base, left);
     }
 
     // ----------------------------------------------------------------- fillers
 
-    /// @notice Buy up to `amount` of the order's input at its price. Pays less if less is left, so a race is not a revert.
-    /// @param data If not empty, the caller gets the input first and `IFiller.onFill` runs before the output is pulled:
-    ///             it can sell the input anywhere, or fill an opposite order, to raise the payment.
-    /// @return amountIn  Input bought, before the fee.
-    /// @return amountOut Output paid, from the caller's approval to this contract.
-    function fill(Order calldata order, uint256 amount, bytes calldata data)
+    /// @notice Trade with the orders waiting in the book, best price first, and leave nothing in it.
+    /// @param isBuy    True to buy base with quote from the sell orders, false to sell base to the buy orders.
+    /// @param amountIn The most to pay. Only what trades is taken.
+    /// @param limit    The worst price to accept, per level.
+    /// @param data     If not empty, the caller gets the output first and `IFiller.onFill` runs before the input is
+    ///                 pulled: it can sell the output anywhere to raise the payment.
+    /// @return paid     Input paid, from the caller's approval to this contract.
+    /// @return received Output received, after the fee.
+    function fill(Currency base, Currency quote, bool isBuy, uint256 amountIn, uint256 limit, bytes calldata data)
         external
-        returns (uint256 amountIn, uint256 amountOut)
+        returns (uint256 paid, uint256 received)
     {
-        bytes32 id = orderId(order);
-        uint256 left = remaining[id];
-        if (left == 0) revert OrderClosed();
-        amountIn = Math.min(amount, left);
-        if (amountIn == 0) revert ZeroAmount();
-        // Rounded up, so the maker never gets less than their price.
-        amountOut = Math.ceilDiv(amountIn * order.amountOut, order.amountIn);
-        remaining[id] = left - amountIn;
-        emit OrderFilled(id, msg.sender, amountIn, amountOut);
-        _run(Action.Fill, abi.encode(order, msg.sender, amountIn, amountOut, data));
+        (paid, received) = _match(msg.sender, base, quote, isBuy, Math.min(amountIn, MAX_AMOUNT), limit);
+        if (paid == 0) return (0, 0);
+        (Currency input, Currency output) = isBuy ? (quote, base) : (base, quote);
+        _run(Settlement(msg.sender, input, paid, output, received, data));
     }
 
     // -------------------------------------------------------------------- fees
@@ -137,7 +151,7 @@ contract AsyncSwap is IUnlockCallback {
     function collect(Currency currency) external {
         uint256 amount = fees[currency];
         delete fees[currency];
-        _run(Action.Collect, abi.encode(feeRecipient, currency, amount));
+        _pay(feeRecipient, currency, amount);
     }
 
     // ------------------------------------------------------------- Uniswap hook
@@ -151,91 +165,174 @@ contract AsyncSwap is IUnlockCallback {
         if (hookData.length == 0) return (IHooks.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
         if (params.amountSpecified >= 0) revert ExactInputOnly();
 
-        uint256 amountIn = uint256(-params.amountSpecified);
-        (address owner, uint256 amountOut) = abi.decode(hookData, (address, uint256));
+        uint256 amount = uint256(-params.amountSpecified);
+        (address owner, Currency base, uint256 price) = abi.decode(hookData, (address, Currency, uint256));
         (Currency input, Currency output) =
             params.zeroForOne ? (key.currency0, key.currency1) : (key.currency1, key.currency0);
-        _open(owner, input, output, amountIn, amountOut);
+        if (!(base == input) && !(base == output)) revert WrongBase();
+        bool isBuy = base == output;
+        (, uint256 received) = _place(owner, base, isBuy ? input : output, isBuy, amount, price);
 
         // Take the whole input, so nothing reaches the pool. The swapper owes it to the PoolManager.
-        poolManager.mint(address(this), input.toId(), amountIn);
-        return (IHooks.beforeSwap.selector, toBeforeSwapDelta(int128(uint128(amountIn)), 0), 0);
+        poolManager.mint(address(this), input.toId(), amount);
+        _pay(owner, output, received);
+        return (IHooks.beforeSwap.selector, toBeforeSwapDelta(int128(uint128(amount)), 0), 0);
     }
 
-    // ---------------------------------------------------------------- internals
+    // ------------------------------------------------------------------- views
 
     function orderId(Order memory order) public pure returns (bytes32) {
         return keccak256(abi.encode(order));
     }
 
-    /// @dev PoolManager deltas are int128, so amounts must fit in 127 bits.
-    function _open(address owner, Currency input, Currency output, uint256 amountIn, uint256 amountOut)
-        private
-        returns (Order memory order)
-    {
-        if (amountIn == 0 || amountOut == 0) revert ZeroAmount();
-        if (Math.max(amountIn, amountOut) > uint128(type(int128).max)) revert AmountTooLarge();
-        if (owner == address(0)) revert ZeroAddress();
-        if (input.isAddressZero() || output.isAddressZero()) revert NativeNotSupported();
-        order = Order(owner, input, output, uint128(amountIn), uint128(amountOut), ++orderCount);
-        bytes32 id = orderId(order);
-        remaining[id] = amountIn;
-        emit OrderPlaced(id, owner, input, output, order.amountIn, order.amountOut, order.nonce);
+    /// @notice What is left of an order, and the proceeds waiting to be claimed, after the fee.
+    function status(Order calldata order) external view returns (uint256 left, uint256 claimable) {
+        uint256 sold = _sold(order);
+        uint256 proceeds = _convert(!order.isBuy, sold, order.price, Math.Rounding.Floor);
+        return (order.amount - sold, _afterFee(proceeds) - _afterFee(_claimed[orderId(order)] - 1));
     }
 
-    /// @dev Inside someone else's unlock (a filler's callback filling a second order) the work runs directly: each action
-    ///      leaves this contract owing nothing, or the outer unlock reverts.
-    function _run(Action action, bytes memory args) private {
-        if (poolManager.isUnlocked()) _execute(action, args);
-        else poolManager.unlock(abi.encode(action, args));
+    /// @notice The best price among `isBuy` orders and how much waits there. Zeros if there are none.
+    function best(Currency base, Currency quote, bool isBuy) external view returns (uint256 price, uint256 amount) {
+        (bool found, uint32 slot) = _books[base][quote][isBuy].best();
+        if (!found) return (0, 0);
+        price = Book.toPrice(isBuy, slot);
+        amount = depth(base, quote, isBuy, price);
+    }
+
+    /// @notice How much waits at one price.
+    function depth(Currency base, Currency quote, bool isBuy, uint256 price) public view returns (uint256) {
+        Book.Level storage level = _books[base][quote][isBuy].levels[Book.toSlot(isBuy, price)];
+        return level.total - level.sold;
+    }
+
+    // ---------------------------------------------------------------- internals
+
+    function _place(address owner, Currency base, Currency quote, bool isBuy, uint256 amount, uint256 price)
+        private
+        returns (Order memory order, uint256 received)
+    {
+        if (amount == 0) revert ZeroAmount();
+        if (owner == address(0)) revert ZeroAddress();
+        if (base.isAddressZero() || quote.isAddressZero()) revert NativeNotSupported();
+        uint32 slot = Book.toSlot(isBuy, price);
+        if (Math.max(amount, _convert(!isBuy, amount, price, Math.Rounding.Ceil)) > MAX_AMOUNT) {
+            revert AmountTooLarge();
+        }
+
+        uint256 paid;
+        (paid, received) = _match(owner, base, quote, isBuy, amount, price);
+        order = Order(owner, base, quote, isBuy, uint128(amount - paid), price, 0);
+        if (order.amount == 0) return (order, received);
+        order.index = _books[base][quote][isBuy].push(slot, order.amount);
+        bytes32 id = orderId(order);
+        _claimed[id] = 1;
+        emit OrderPlaced(id, owner, order);
+    }
+
+    /// @dev Each level fills at its own price. Payments round up here and proceeds round down in `_claim`, so the orders
+    ///      of a level are never owed more than was paid for them.
+    function _match(address taker, Currency base, Currency quote, bool isBuy, uint256 budget, uint256 limit)
+        private
+        returns (uint256 paid, uint256 received)
+    {
+        Book.Side storage side = _books[base][quote][!isBuy];
+        while (true) {
+            (bool found, uint32 slot) = side.best();
+            if (!found) break;
+            uint256 price = Book.toPrice(!isBuy, slot);
+            if (isBuy ? price > limit : price < limit) break;
+            uint256 amount = _convert(!isBuy, budget - paid, price, Math.Rounding.Floor);
+            if (amount == 0) break;
+            amount = side.take(slot, amount);
+            uint256 cost = _convert(isBuy, amount, price, Math.Rounding.Ceil);
+            paid += cost;
+            received += amount;
+            emit LevelFilled(base, quote, taker, !isBuy, price, amount, cost);
+        }
+        uint256 gross = received;
+        received = _afterFee(gross);
+        fees[isBuy ? base : quote] += gross - received;
+    }
+
+    /// @dev Reverts for an order that is closed or was never placed.
+    function _sold(Order calldata order) private view returns (uint256) {
+        if (_claimed[orderId(order)] == 0) revert OrderClosed();
+        return _books[order.base][order.quote][order.isBuy].soldOf(
+            Book.toSlot(order.isBuy, order.price), order.index, order.amount
+        );
+    }
+
+    /// @dev Works from the order's totals, so claiming in many parts pays the same as claiming once.
+    function _claim(Order calldata order, uint256 sold, bool close) private {
+        bytes32 id = orderId(order);
+        uint256 proceeds = _convert(!order.isBuy, sold, order.price, Math.Rounding.Floor);
+        uint256 before = _claimed[id] - 1;
+        _claimed[id] = close || sold == order.amount ? 0 : proceeds + 1;
+        if (proceeds == before) return;
+        uint256 payout = _afterFee(proceeds) - _afterFee(before);
+        Currency output = order.isBuy ? order.base : order.quote;
+        fees[output] += proceeds - before - payout;
+        emit OrderClaimed(id, proceeds - before);
+        _pay(order.owner, output, payout);
+    }
+
+    /// @dev Base to quote, or quote to base, at `price`.
+    function _convert(bool fromBase, uint256 amount, uint256 price, Math.Rounding rounding)
+        private
+        pure
+        returns (uint256)
+    {
+        return fromBase
+            ? Math.mulDiv(amount, price, Book.PRICE_SCALE, rounding)
+            : Math.mulDiv(amount, Book.PRICE_SCALE, price, rounding);
+    }
+
+    function _afterFee(uint256 amount) private pure returns (uint256) {
+        return amount - Math.ceilDiv(amount * FEE_BPS, 10_000);
+    }
+
+    // -------------------------------------------------------------- settlement
+
+    /// @dev `account` receives `received` of `output` and then pays `paid` of `input`.
+    struct Settlement {
+        address account;
+        Currency input;
+        uint256 paid;
+        Currency output;
+        uint256 received;
+        bytes data;
+    }
+
+    function _pay(address to, Currency currency, uint256 amount) private {
+        if (amount != 0) _run(Settlement(to, currency, 0, currency, amount, ""));
+    }
+
+    /// @dev Inside someone else's unlock (a filler's callback, or a hooked swap) the work runs directly: it leaves this
+    ///      contract owing nothing, or the outer unlock reverts.
+    function _run(Settlement memory s) private {
+        if (poolManager.isUnlocked()) _settle(s);
+        else poolManager.unlock(abi.encode(s));
     }
 
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         if (msg.sender != address(poolManager)) revert NotPoolManager();
-        (Action action, bytes memory args) = abi.decode(data, (Action, bytes));
-        _execute(action, args);
+        _settle(abi.decode(data, (Settlement)));
         return "";
     }
 
-    function _execute(Action action, bytes memory args) private {
-        if (action == Action.Fill) return _settleFill(args);
-        (address account, Currency currency, uint256 amount) = abi.decode(args, (address, Currency, uint256));
-        if (action == Action.Place) {
-            _pull(currency, account, amount);
-            poolManager.mint(address(this), currency.toId(), amount);
-        } else {
-            poolManager.burn(address(this), currency.toId(), amount);
-            poolManager.take(currency, account, amount);
+    function _settle(Settlement memory s) private {
+        if (s.received != 0) {
+            poolManager.burn(address(this), s.output.toId(), s.received);
+            poolManager.take(s.output, s.account, s.received);
         }
-    }
-
-    function _settleFill(bytes memory args) private {
-        (Order memory order, address filler, uint256 amountIn, uint256 amountOut, bytes memory data) =
-            abi.decode(args, (Order, address, uint256, uint256, bytes));
-
-        // Input to the filler. Its fee stays here as claims.
-        uint256 received = amountIn - _accrueFee(order.input, amountIn);
-        poolManager.burn(address(this), order.input.toId(), received);
-        poolManager.take(order.input, filler, received);
-
-        if (data.length != 0) IFiller(filler).onFill(order, received, amountOut, data);
-
-        // Output to the maker, less the fee.
-        _pull(order.output, filler, amountOut);
-        uint256 fee = _accrueFee(order.output, amountOut);
-        poolManager.mint(address(this), order.output.toId(), fee);
-        poolManager.take(order.output, order.owner, amountOut - fee);
-    }
-
-    function _accrueFee(Currency currency, uint256 amount) private returns (uint256 fee) {
-        fee = Math.ceilDiv(amount * FEE_BPS, 10_000);
-        fees[currency] += fee;
-    }
-
-    /// @dev Credit this contract with `amount` pulled from `from`. A token that delivers less leaves a debt, which reverts.
-    function _pull(Currency currency, address from, uint256 amount) private {
-        poolManager.sync(currency);
-        IERC20(Currency.unwrap(currency)).safeTransferFrom(from, address(poolManager), amount);
-        poolManager.settle();
+        if (s.data.length != 0) IFiller(s.account).onFill(s.input, s.output, s.paid, s.received, s.data);
+        if (s.paid != 0) {
+            // A token that delivers less than `paid` leaves a debt, which reverts.
+            poolManager.sync(s.input);
+            IERC20(Currency.unwrap(s.input)).safeTransferFrom(s.account, address(poolManager), s.paid);
+            poolManager.settle();
+            poolManager.mint(address(this), s.input.toId(), s.paid);
+        }
     }
 }

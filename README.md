@@ -2,48 +2,81 @@
 
 # Async Swap
 
-Sell any size at your price, to another person.
+An on-chain order book for trading any size, peer to peer.
 
-1. **Place an order.** Deposit what you're selling and say what you want for it.
-2. **Anyone fills it**, in full or in part, at exactly that price. A $5M order can be one transaction.
-3. **Cancel any time** and take back what hasn't sold.
+1. **Place an order.** Say what you're selling and your price. It trades at once with any orders that meet your price, and
+   the rest waits in the book.
+2. **Someone fills it**, in full or in part, best price first and then first come, first served.
+3. **Claim** what sold, or **cancel** at any time and take back what hasn't.
 
 Each side pays 0.02% of what it receives. There is no admin, no upgrade and no pause.
 
+## Built for large orders
+
+Filling a price level costs the same gas whether one order is waiting there or a thousand, so a $5M order can clear a
+thousand small ones in one transaction. A market maker can just as well fill one $5M order.
+
+This works because every order at a level has exactly the same price. A fill moves one counter along the queue and touches
+no order. Each maker's share is worked out when they claim. The idea comes from Warp (Poon and Jeffrey, SBC 2023).
+
+Each *price level* crossed does cost gas, so an order that crosses hundreds of levels may need several transactions.
+
 ## The contract
 
-Everything is in [`src/AsyncSwap.sol`](src/AsyncSwap.sol).
+The contract is [`src/AsyncSwap.sol`](src/AsyncSwap.sol), and the queues and prices are in [`src/Book.sol`](src/Book.sol).
 
 | Function | Who | What it does |
 | --- | --- | --- |
-| `place(input, output, amountIn, amountOut)` | Maker | Deposits the input and opens an order |
-| `cancel(order)` | Maker | Returns what is left |
-| `fill(order, amount, data)` | Anyone | Buys up to `amount` at the order's price |
+| `place(base, quote, isBuy, amount, price)` | Maker | Trades what it can, and leaves the rest in the book |
+| `fill(base, quote, isBuy, amountIn, limit, data)` | Anyone | Trades with the book and leaves nothing in it |
+| `claim(order)` | Anyone | Pays the order's owner for what has sold |
+| `cancel(order)` | Maker | Returns what is left and pays what has sold |
 | `collect(currency)` | Anyone | Sends fees to the fixed fee recipient |
 
-An order is identified by the hash of its terms, so nobody can change them. To change the price, cancel and place again.
+- **Prices** are in quote units per base unit, times 1e30, with at most 6 significant digits (250, or 1234.56).
+- **Amounts** are what you pay: quote for a buy, base for a sell.
+- **The pair's order matters.** (stock, USDC) and (USDC, stock) are separate books. Always put the stock first.
+- **To change a price**, cancel and place again.
 
-**Fillers don't need money up front.** Pass `data` and implement [`IFiller`](src/IFiller.sol): you get the input first,
-sell it anywhere, and then pay. The tests have two examples: [selling into a Uniswap pool and filling two orders
-against each other](test/AsyncSwap.t.sol).
+**Fillers don't need money up front.** Pass `data` to `fill` and implement [`IFiller`](src/IFiller.sol): you get the tokens
+first, sell them anywhere, and then pay. The [tests](test/AsyncSwap.t.sol) include one that sells into a Uniswap pool.
 
-**It is also a Uniswap v4 hook.** In a pool that uses it, a swap with `hookData = abi.encode(owner, amountOut)` places an
-order. The swapper gets nothing back at once, so the router's minimum output must be zero. A swap without hook data is a
-normal Uniswap swap.
+**It is also a Uniswap v4 hook.** In a pool that uses it, a swap with `hookData = abi.encode(owner, base, price)` places an
+order. What trades at once goes to `owner`, so the router's minimum output must be zero. A swap without hook data is a
+normal Uniswap swap and does not use the book.
 
-## What it leaves to others
+## What it leaves out
 
-- **Order ranking and matching.** The contract doesn't choose which order is filled. Fillers do.
 - **ETH.** Use WETH.
 - **Tokens that charge a fee on transfer** can't be deposited.
-- **Token balances that rebase**, for example after a stock split. The order's price and amount do not adjust.
+- **Token balances that rebase**, for example after a stock split. Orders do not adjust.
+- **Tokens with few decimals.** Amounts round by one unit, which is worth nothing with 6 decimals and a lot with 0.
+
+## Scripts
+
+One per step. Settings come from the environment, in whole tokens, and are described in
+[`script/Step.sol`](script/Step.sol). Without `--broadcast` a script only simulates.
+
+| Script | Settings besides `ASYNC_SWAP`, `BASE` and `QUOTE` |
+| --- | --- |
+| `00_Deploy` | Only `POOL_MANAGER` and `FEE_RECIPIENT` |
+| `01_InitializePool` | `PRICE`. Only needed for step 03 |
+| `02_PlaceOrder` | `SIDE`, `AMOUNT`, `PRICE` |
+| `03_Swap` | `SIDE`, `AMOUNT`, `PRICE`. The same order, sent through Uniswap's Universal Router |
+| `04_FillOrder` | `SIDE`, `AMOUNT`, `PRICE` |
+| `05_ClaimOrder` | `ORDER_BLOCK`, the block the order was placed in. Not `BASE` or `QUOTE` |
+| `06_CancelOrder` | `ORDER_BLOCK`. Not `BASE` or `QUOTE` |
+
+```sh
+export ASYNC_SWAP=0x… BASE=0x… QUOTE=0x…
+SIDE=sell AMOUNT=100 PRICE=250.25 forge script script/02_PlaceOrder.s.sol --rpc-url <rpc> --account <name> --sender <address> --broadcast
+```
 
 ## Develop
 
 ```sh
 forge soldeer install
 forge test
-POOL_MANAGER=0x… FEE_RECIPIENT=0x… forge script script/Deploy.s.sol --rpc-url <rpc>   # simulates only
 ```
 
 The contract is **unaudited**. `docs/`, `audit/`, `site/`, `deployments/` and `MAINNET_READINESS.md` still describe the

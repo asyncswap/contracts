@@ -14,6 +14,7 @@ import {BalanceDelta} from "v4-core/types/BalanceDelta.sol";
 import {Currency} from "v4-core/types/Currency.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
 import {AsyncSwap, Order} from "src/AsyncSwap.sol";
+import {Book} from "src/Book.sol";
 import {IFiller} from "src/IFiller.sol";
 
 contract Token is ERC20 {
@@ -44,7 +45,7 @@ contract Token is ERC20 {
     }
 }
 
-/// @dev Fills an order with a swap in the pool: the pool's liquidity is just another buyer.
+/// @dev Pays for a fill with a swap in the pool: the pool's liquidity is just another buyer.
 contract PoolFiller is IFiller {
     AsyncSwap immutable SWAP;
     IPoolManager immutable PM;
@@ -53,82 +54,64 @@ contract PoolFiller is IFiller {
         (SWAP, PM) = (s, s.poolManager());
     }
 
-    function run(Order calldata o, uint256 amount, PoolKey calldata key) external {
-        ERC20(Currency.unwrap(o.output)).approve(address(SWAP), type(uint256).max);
-        SWAP.fill(o, amount, abi.encode(key));
+    function run(Currency base, Currency quote, bool isBuy, uint256 amountIn, uint256 limit, PoolKey calldata key)
+        external
+    {
+        ERC20(Currency.unwrap(isBuy ? quote : base)).approve(address(SWAP), type(uint256).max);
+        SWAP.fill(base, quote, isBuy, amountIn, limit, abi.encode(key));
     }
 
-    function onFill(Order calldata o, uint256 received, uint256, bytes calldata data) external {
+    function onFill(Currency input, Currency output, uint256, uint256 received, bytes calldata data) external {
         require(msg.sender == address(SWAP));
         PoolKey memory key = abi.decode(data, (PoolKey));
-        bool zeroForOne = o.input == key.currency0;
+        bool zeroForOne = output == key.currency0;
         uint160 limit = zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
         BalanceDelta d = PM.swap(key, SwapParams(zeroForOne, -int256(received), limit), "");
-        PM.sync(o.input);
-        ERC20(Currency.unwrap(o.input)).transfer(address(PM), received);
+        PM.sync(output);
+        ERC20(Currency.unwrap(output)).transfer(address(PM), received);
         PM.settle();
-        PM.take(o.output, address(this), uint128(zeroForOne ? d.amount1() : d.amount0()));
+        PM.take(input, address(this), uint128(zeroForOne ? d.amount1() : d.amount0()));
     }
 }
 
-/// @dev Fills two opposite orders against each other with no money of its own.
-contract Matcher is IFiller {
-    AsyncSwap immutable SWAP;
-
-    constructor(AsyncSwap s) {
-        SWAP = s;
-    }
-
-    function run(Order calldata a, Order calldata b, uint256 amountA, uint256 amountB) external {
-        ERC20(Currency.unwrap(a.output)).approve(address(SWAP), type(uint256).max);
-        ERC20(Currency.unwrap(a.input)).approve(address(SWAP), type(uint256).max);
-        SWAP.fill(a, amountA, abi.encode(b, amountB));
-    }
-
-    function onFill(Order calldata, uint256, uint256, bytes calldata data) external {
-        (Order memory b, uint256 amountB) = abi.decode(data, (Order, uint256));
-        SWAP.fill(b, amountB, "");
-    }
-}
-
-/// @dev Tries to get more out of an order while its fill is still running.
+/// @dev Cancels its own order, and claims and cancels it again, while filling it.
 contract Reenterer is IFiller {
     AsyncSwap immutable SWAP;
+    Order order;
 
     constructor(AsyncSwap s) {
         SWAP = s;
     }
 
-    function place(Currency i, Currency o, uint256 a, uint256 b) external returns (Order memory) {
-        ERC20(Currency.unwrap(i)).approve(address(SWAP), type(uint256).max);
-        ERC20(Currency.unwrap(o)).approve(address(SWAP), type(uint256).max);
-        return SWAP.place(i, o, a, b);
+    function attack(Currency base, Currency quote, uint256 price) external {
+        ERC20(Currency.unwrap(base)).approve(address(SWAP), type(uint256).max);
+        ERC20(Currency.unwrap(quote)).approve(address(SWAP), type(uint256).max);
+        (order,) = SWAP.place(base, quote, false, 100e18, price);
+        SWAP.fill(base, quote, true, 10_000e6, price, "x");
     }
 
-    function attack(Order calldata o, uint256 amount) external {
-        SWAP.fill(o, amount, "x");
-    }
-
-    function onFill(Order calldata o, uint256, uint256, bytes calldata) external {
-        SWAP.cancel(o); // its own order: the unfilled part only
-        try SWAP.cancel(o) {
+    function onFill(Currency, Currency, uint256, uint256, bytes calldata) external {
+        SWAP.cancel(order);
+        try SWAP.cancel(order) {
             revert("cancelled twice");
         } catch {}
-        try SWAP.fill(o, 1, "") {
-            revert("filled after cancel");
+        try SWAP.claim(order) {
+            revert("claimed after cancel");
         } catch {}
     }
 }
 
 contract NonPayer is IFiller {
-    function run(AsyncSwap s, Order calldata o) external {
-        s.fill(o, type(uint256).max, "x");
+    function run(AsyncSwap s, Currency base, Currency quote) external {
+        s.fill(base, quote, true, 1e18, type(uint256).max, "x");
     }
 
-    function onFill(Order calldata, uint256, uint256, bytes calldata) external {}
+    function onFill(Currency, Currency, uint256, uint256, bytes calldata) external {}
 }
 
 abstract contract Base is Test {
+    uint256 constant P250 = 250e18; // $250 a share: 250e6 / 1e18, times 1e30
+
     PoolManager pm;
     AsyncSwap swap;
     Token stock;
@@ -137,7 +120,7 @@ abstract contract Base is Test {
     Currency u;
     address safe = makeAddr("safe");
     address maker = makeAddr("maker");
-    address filler = makeAddr("filler");
+    address taker = makeAddr("taker");
 
     function _deploy() internal {
         pm = new PoolManager(address(this));
@@ -149,12 +132,12 @@ abstract contract Base is Test {
         usdc = new Token(6);
         (s, u) = (Currency.wrap(address(stock)), Currency.wrap(address(usdc)));
         _fund(maker);
-        _fund(filler);
+        _fund(taker);
     }
 
     function _fund(address who) internal {
-        stock.mint(who, 1e30);
-        usdc.mint(who, 1e30);
+        stock.mint(who, 1e32);
+        usdc.mint(who, 1e32);
         vm.startPrank(who);
         stock.approve(address(swap), type(uint256).max);
         usdc.approve(address(swap), type(uint256).max);
@@ -165,17 +148,13 @@ abstract contract Base is Test {
         return (x * 2 + 9999) / 10_000;
     }
 
-    /// @dev Every claim the contract holds is somebody's deposit or a fee.
-    function _assertBacked(Order[] memory orders) internal view {
-        uint256 ds = swap.fees(s);
-        uint256 du = swap.fees(u);
-        for (uint256 i; i < orders.length; ++i) {
-            uint256 left = swap.remaining(swap.orderId(orders[i]));
-            if (orders[i].input == s) ds += left;
-            else du += left;
-        }
-        assertEq(pm.balanceOf(address(swap), s.toId()), ds, "stock claims");
-        assertEq(pm.balanceOf(address(swap), u.toId()), du, "usdc claims");
+    function _place(address who, bool isBuy, uint256 amount, uint256 price) internal returns (Order memory o) {
+        vm.prank(who);
+        (o,) = swap.place(s, u, isBuy, amount, price);
+    }
+
+    function _left(Order memory o) internal view returns (uint256 left) {
+        (left,) = swap.status(o);
     }
 }
 
@@ -184,20 +163,19 @@ contract AsyncSwapTest is Base {
         _deploy();
     }
 
-    function _place(uint256 amountIn, uint256 amountOut) internal returns (Order memory) {
-        vm.prank(maker);
-        return swap.place(s, u, amountIn, amountOut);
-    }
-
     function test_fiveMillionInOneFill() public {
-        Order memory o = _place(20_000e18, 5_000_000e6); // $250 a share
+        Order memory o = _place(maker, false, 20_000e18, P250);
         uint256 mu = usdc.balanceOf(maker);
-        uint256 fs = stock.balanceOf(filler);
-        vm.prank(filler);
-        swap.fill(o, type(uint256).max, "");
-        assertEq(usdc.balanceOf(maker) - mu, 4_999_000e6); // less 0.02%
-        assertEq(stock.balanceOf(filler) - fs, 19_996e18);
-        assertEq(swap.remaining(swap.orderId(o)), 0);
+        uint256 ts = stock.balanceOf(taker);
+        vm.prank(taker);
+        (uint256 paid, uint256 received) = swap.fill(s, u, true, type(uint256).max, P250, "");
+        assertEq(paid, 5_000_000e6);
+        assertEq(received, 19_996e18); // less 0.02%
+        assertEq(stock.balanceOf(taker) - ts, 19_996e18);
+        swap.claim(o); // anyone
+        assertEq(usdc.balanceOf(maker) - mu, 4_999_000e6);
+        vm.expectRevert(AsyncSwap.OrderClosed.selector);
+        swap.claim(o);
         swap.collect(u);
         swap.collect(s);
         assertEq(usdc.balanceOf(safe), 1_000e6);
@@ -205,119 +183,163 @@ contract AsyncSwapTest is Base {
         assertEq(pm.balanceOf(address(swap), u.toId()) + pm.balanceOf(address(swap), s.toId()), 0);
     }
 
-    function testFuzz_manyPartialFillsNeverBeatThePrice(uint128 amountIn, uint128 amountOut, uint256[8] memory parts)
-        public
-    {
-        amountIn = uint128(bound(amountIn, 1, 1e29));
-        amountOut = uint128(bound(amountOut, 1, 1e29));
-        Order memory o = _place(amountIn, amountOut);
-        bytes32 id = swap.orderId(o);
-        Order[] memory all = new Order[](1);
-        all[0] = o;
-        uint256 sold;
-        uint256 paid;
-        for (uint256 i; i <= 8 && swap.remaining(id) != 0; ++i) {
-            uint256 want = i == 8 ? type(uint256).max : bound(parts[i], 1, amountIn);
-            uint256 before = usdc.balanceOf(maker);
-            vm.prank(filler);
-            (uint256 a, uint256 b) = swap.fill(o, want, "");
-            sold += a;
-            paid += b;
-            assertGe(b * amountIn, a * amountOut, "below the maker's price");
-            assertEq(usdc.balanceOf(maker) - before, b - _fee(b));
-            _assertBacked(all);
+    /// @dev One $5M order clears a thousand small ones for the price of one.
+    function test_oneLargeOrderClearsAThousandSmallOnes() public {
+        Order[] memory orders = new Order[](1000);
+        for (uint256 i; i < 1000; ++i) {
+            orders[i] = _place(maker, false, 20e18, P250);
         }
-        assertEq(sold, amountIn);
-        assertGe(paid, amountOut);
-        assertLe(paid, uint256(amountOut) + 8, "at most one unit of rounding per fill");
+        uint256 ts = stock.balanceOf(taker);
+        Order memory rest = _place(taker, true, 5_000_000e6, P250);
+        assertEq(rest.amount, 0, "all traded at once");
+        assertEq(stock.balanceOf(taker) - ts, 19_996e18);
+        uint256 mu = usdc.balanceOf(maker);
+        for (uint256 i; i < 1000; ++i) {
+            swap.claim(orders[i]);
+        }
+        assertEq(usdc.balanceOf(maker) - mu, 4_999_000e6);
     }
 
-    function test_cancelReturnsWhatIsLeft() public {
-        uint256 before = stock.balanceOf(maker);
-        Order memory o = _place(100e18, 25_000e6);
-        vm.prank(filler);
-        swap.fill(o, 30e18, "");
-        vm.prank(filler);
+    function test_bestPriceThenFirstCome() public {
+        Order memory worse = _place(maker, false, 10e18, 251e18);
+        Order memory first = _place(maker, false, 10e18, P250);
+        Order memory second = _place(maker, false, 10e18, P250);
+        Order memory better = _place(maker, false, 10e18, 249.99e18);
+        (uint256 price, uint256 amount) = swap.best(s, u, false);
+        assertEq(price, 249.99e18);
+        assertEq(amount, 10e18);
+        vm.prank(taker);
+        swap.fill(s, u, true, 2499.9e6 + 3750e6, type(uint256).max, ""); // the better order and 15 shares at $250
+        assertEq(_left(better), 0);
+        assertEq(_left(first), 0);
+        assertEq(_left(second), 5e18);
+        assertEq(_left(worse), 10e18);
+        assertEq(swap.depth(s, u, false, P250), 5e18);
+    }
+
+    function test_whatDoesNotTradeWaits() public {
+        _place(maker, false, 10e18, P250);
+        _place(maker, false, 10e18, 252e18);
+        uint256 tu = usdc.balanceOf(taker);
+        Order memory buy = _place(taker, true, 10_000e6, 251e18);
+        assertEq(buy.amount, 7_500e6);
+        assertEq(tu - usdc.balanceOf(taker), 10_000e6);
+        (uint256 price, uint256 amount) = swap.best(s, u, true);
+        assertEq(price, 251e18);
+        assertEq(amount, 7_500e6);
+    }
+
+    function test_cancelReturnsWhatIsLeftAndPaysWhatSold() public {
+        uint256 ms = stock.balanceOf(maker);
+        uint256 mu = usdc.balanceOf(maker);
+        Order memory o = _place(maker, false, 100e18, P250);
+        Order memory behind = _place(taker, false, 100e18, P250);
+        vm.prank(taker);
+        swap.fill(s, u, true, 7_500e6, P250, ""); // 30 shares
+        vm.prank(taker);
         vm.expectRevert(AsyncSwap.NotOrderOwner.selector);
         swap.cancel(o);
         vm.startPrank(maker);
         swap.cancel(o);
-        assertEq(before - stock.balanceOf(maker), 30e18);
+        assertEq(ms - stock.balanceOf(maker), 30e18);
+        assertEq(usdc.balanceOf(maker) - mu, 7_500e6 - _fee(7_500e6));
         vm.expectRevert(AsyncSwap.OrderClosed.selector);
         swap.cancel(o);
         vm.stopPrank();
-        vm.prank(filler);
-        vm.expectRevert(AsyncSwap.OrderClosed.selector);
-        swap.fill(o, 1, "");
+        // The order behind it is now first.
+        assertEq(_left(behind), 100e18);
+        vm.prank(taker);
+        swap.fill(s, u, true, 250e6, P250, "");
+        assertEq(_left(behind), 99e18);
     }
 
     function test_changedTermsAreAnUnknownOrder() public {
-        Order memory o = _place(100e18, 25_000e6);
-        o.amountOut = 1;
-        vm.prank(filler);
-        vm.expectRevert(AsyncSwap.OrderClosed.selector);
-        swap.fill(o, 1e18, "");
-        o.amountOut = 25_000e6;
-        o.owner = filler;
-        vm.prank(filler);
+        Order memory o = _place(maker, false, 100e18, P250);
+        o.amount = 1000e18;
+        vm.startPrank(maker);
         vm.expectRevert(AsyncSwap.OrderClosed.selector);
         swap.cancel(o);
+        vm.expectRevert(AsyncSwap.OrderClosed.selector);
+        swap.claim(o);
+        vm.stopPrank();
     }
 
-    function test_twoOrdersFillEachOther() public {
-        Order memory sell = _place(100e18, 25_000e6);
-        address buyer = makeAddr("buyer");
-        _fund(buyer);
-        vm.prank(buyer);
-        Order memory buy = swap.place(u, s, 25_100e6, 99.9e18); // pays a little more than the seller asks
-        Matcher m = new Matcher(swap);
-        m.run(sell, buy, 100e18, type(uint256).max);
-        assertEq(swap.remaining(swap.orderId(sell)) + swap.remaining(swap.orderId(buy)), 0);
-        assertGt(usdc.balanceOf(address(m)), 0, "the spread pays the matcher");
+    function testFuzz_claimingOftenPaysTheSame(uint128 size, uint256[6] memory parts, uint256 seed) public {
+        uint256 price = bound(seed, 100_000, 999_999) * 10 ** 15;
+        Order memory o = _place(maker, false, bound(size, 1e12, 1e29), price);
+        uint256 before = usdc.balanceOf(maker);
+        for (uint256 i; i <= 6 && swap.depth(s, u, false, price) != 0; ++i) {
+            vm.prank(taker);
+            swap.fill(s, u, true, i == 6 ? type(uint256).max : bound(parts[i], 1, 1e22), price, "");
+            if (_left(o) != 0) swap.claim(o);
+        }
+        swap.claim(o);
+        uint256 total = uint256(o.amount) * price / 1e30;
+        assertEq(usdc.balanceOf(maker) - before, total - _fee(total));
+    }
+
+    function testFuzz_pricesAreOrderedAndExact(uint256 a, uint256 b, uint256 da, uint256 db) public pure {
+        a = bound(a, 100_000, 999_999) * 10 ** bound(da, 0, 44);
+        b = bound(b, 100_000, 999_999) * 10 ** bound(db, 0, 44);
+        for (uint256 i; i < 2; ++i) {
+            bool isBuy = i == 1;
+            assertEq(Book.toPrice(isBuy, Book.toSlot(isBuy, a)), a);
+            assertEq(
+                a < b,
+                isBuy ? Book.toSlot(true, a) > Book.toSlot(true, b) : Book.toSlot(false, a) < Book.toSlot(false, b)
+            );
+        }
     }
 
     function test_reentrancyTakesNothingExtra() public {
         Reenterer r = new Reenterer(swap);
         stock.mint(address(r), 100e18);
-        usdc.mint(address(r), 25_000e6);
-        Order memory theirs = _place(100e18, 25_000e6); // someone else's money in the contract
-        Order memory o = r.place(s, u, 100e18, 25_000e6);
-        r.attack(o, 40e18);
+        usdc.mint(address(r), 10_000e6);
+        _place(maker, false, 100e18, 251e18); // someone else's money in the contract, on both sides
+        _place(maker, true, 20_000e6, 249e18);
+        r.attack(s, u, P250); // buys 40 of its own 100 shares
         assertEq(stock.balanceOf(address(r)), 100e18 - _fee(40e18));
-        Order[] memory all = new Order[](2);
-        (all[0], all[1]) = (theirs, o);
-        _assertBacked(all);
+        assertEq(usdc.balanceOf(address(r)), 10_000e6 - _fee(10_000e6));
+        assertEq(pm.balanceOf(address(swap), s.toId()), 100e18 + swap.fees(s));
+        assertEq(pm.balanceOf(address(swap), u.toId()), 20_000e6 + swap.fees(u));
     }
 
     function test_fillerWhoDoesNotPayReverts() public {
-        Order memory o = _place(1e18, 250e6);
+        _place(maker, false, 1e18, P250);
         NonPayer n = new NonPayer();
         vm.expectRevert();
-        n.run(swap, o);
-        assertEq(swap.remaining(swap.orderId(o)), 1e18);
+        n.run(swap, s, u);
+        assertEq(swap.depth(s, u, false, P250), 1e18);
     }
 
     function test_badInputs() public {
         vm.startPrank(maker);
         vm.expectRevert(AsyncSwap.ZeroAmount.selector);
-        swap.place(s, u, 0, 1);
-        vm.expectRevert(AsyncSwap.ZeroAmount.selector);
-        swap.place(s, u, 1, 0);
+        swap.place(s, u, false, 0, P250);
         vm.expectRevert(AsyncSwap.NativeNotSupported.selector);
-        swap.place(Currency.wrap(address(0)), u, 1, 1);
+        swap.place(Currency.wrap(address(0)), u, false, 1, P250);
         vm.expectRevert(AsyncSwap.AmountTooLarge.selector);
-        swap.place(s, u, 1 << 127, 1);
+        swap.place(s, u, false, 1 << 127, P250);
+        vm.expectRevert(AsyncSwap.AmountTooLarge.selector);
+        swap.place(s, u, false, 1e30, 1e45); // it would be owed too much
+        uint256[4] memory prices = [uint256(0), 99_999, 1e50, 250.0001e18];
+        for (uint256 i; i < 4; ++i) {
+            vm.expectRevert(Book.InvalidPrice.selector);
+            swap.place(s, u, false, 1, prices[i]);
+        }
         stock.setTransferFee(100);
         vm.expectRevert(IPoolManager.CurrencyNotSettled.selector);
-        swap.place(s, u, 1e18, 1);
+        swap.place(s, u, false, 1e18, P250);
         stock.setTransferFee(0);
-        Order memory o = swap.place(s, u, 1e18, 250e6);
-        vm.expectRevert(AsyncSwap.ZeroAmount.selector);
-        swap.fill(o, 0, "");
+        (uint256 paid, uint256 received) = swap.fill(s, u, true, 1e18, P250, "x");
+        assertEq(paid + received, 0, "nothing to fill is not an error");
+        swap.place(s, u, false, 1e18, P250);
+        (paid,) = swap.fill(s, u, true, 1e18, P250 - 1, "");
+        assertEq(paid, 0, "worse than the limit");
         usdc.mint(address(pm), 1e30); // other people's money in the PoolManager must not cover the gap
         usdc.setTransferFee(100);
         vm.expectRevert(IPoolManager.CurrencyNotSettled.selector);
-        swap.fill(o, 1e18, "");
+        swap.fill(s, u, true, 1e18, P250, "");
         vm.expectRevert(AsyncSwap.NotPoolManager.selector);
         swap.unlockCallback("");
         PoolKey memory key;
@@ -326,9 +348,29 @@ contract AsyncSwapTest is Base {
         swap.beforeSwap(maker, key, p, "");
         vm.stopPrank();
     }
+
+    /// @dev The point of the design. Execution gas of the match itself, from a cold start.
+    function test_fillCostDoesNotGrowWithOrders() public {
+        uint256[4] memory sizes = [uint256(1), 10, 100, 1000];
+        uint256[4] memory gas;
+        for (uint256 i; i < 4; ++i) {
+            uint256 price = P250 - i * 1e18;
+            for (uint256 j; j < sizes[i]; ++j) {
+                _place(maker, false, 1e18, price);
+            }
+            vm.cool(address(swap));
+            vm.prank(taker);
+            swap.fill(s, u, true, type(uint128).max, price, "");
+            gas[i] = vm.lastCallGas().gasTotalUsed;
+            emit log_named_uint(string.concat("fill, orders = ", vm.toString(sizes[i])), gas[i]);
+            assertEq(swap.depth(s, u, false, price), 0);
+        }
+        assertApproxEqAbs(gas[3], gas[1], 3_000);
+    }
 }
 
 contract HookTest is Base {
+    uint256 constant P1 = 1e30;
     PoolKey key;
     PoolSwapTest router;
 
@@ -348,101 +390,196 @@ contract HookTest is Base {
         lp.modifyLiquidity(key, ModifyLiquidityParams(-887220, 887220, 1e24, 0), "");
     }
 
-    function _swap(int256 amount, bytes memory data) internal returns (BalanceDelta) {
-        bool zeroForOne = s == key.currency0;
+    function _swap(bool sell, int256 amount, bytes memory data) internal returns (BalanceDelta) {
+        bool zeroForOne = (sell ? s : u) == key.currency0;
         uint160 limit = zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
         return router.swap(key, SwapParams(zeroForOne, amount, limit), PoolSwapTest.TestSettings(false, false), data);
     }
 
-    function test_swapWithHookDataPlacesAnOrder() public {
+    function test_swapWithHookDataIsAnOrder() public {
+        _place(taker, true, 49.5e18, 0.99e30); // buys 50
         uint256 before = stock.balanceOf(address(this));
         uint256 out = usdc.balanceOf(address(this));
-        _swap(-100e18, abi.encode(maker, uint256(99e18)));
+        uint256 mu = usdc.balanceOf(maker);
+        _swap(true, -100e18, abi.encode(maker, s, 0.98e30));
         assertEq(before - stock.balanceOf(address(this)), 100e18);
-        assertEq(usdc.balanceOf(address(this)), out, "nothing traded");
-        Order memory o = Order(maker, s, u, 100e18, 99e18, 1);
-        assertEq(swap.remaining(swap.orderId(o)), 100e18);
-        vm.prank(filler);
-        swap.fill(o, 50e18, "");
+        assertEq(usdc.balanceOf(address(this)), out, "the owner is paid, not the swapper");
+        assertEq(usdc.balanceOf(maker) - mu, 49.5e18 - _fee(49.5e18), "half traded at the better price");
+        Order memory o = Order(maker, s, u, false, 50e18, 0.98e30, 1);
+        assertEq(_left(o), 50e18);
         vm.prank(maker);
         swap.cancel(o);
-        assertEq(pm.balanceOf(address(swap), s.toId()), swap.fees(s));
+        assertEq(pm.balanceOf(address(swap), s.toId()), swap.fees(s) + 50e18); // the taker's unclaimed shares
+        // A buy, from the other side.
+        _swap(false, -100e18, abi.encode(maker, s, 0.9e30));
+        assertEq(_left(Order(maker, s, u, true, 100e18, 0.9e30, 1)), 100e18);
         vm.expectRevert();
-        _swap(100e18, abi.encode(maker, uint256(99e18))); // exact output can't be an order
+        _swap(true, 100e18, abi.encode(maker, s, P1)); // exact output can't be an order
+        vm.expectRevert();
+        _swap(true, -100e18, abi.encode(maker, address(this), P1)); // a token that isn't in the pool
     }
 
     function test_swapWithoutHookDataUsesThePool() public {
         uint256 out = usdc.balanceOf(address(this));
-        _swap(-100e18, "");
+        _swap(true, -100e18, "");
         assertApproxEqRel(usdc.balanceOf(address(this)) - out, 99.7e18, 0.001e18);
-        assertEq(swap.orderCount(), 0);
     }
 
-    function test_poolLiquidityFillsAnOrder() public {
-        vm.prank(maker);
-        Order memory o = swap.place(s, u, 100e18, 99e18);
+    function test_poolLiquidityFillsOrders() public {
+        Order memory a = _place(maker, false, 30e18, 0.98e30);
+        Order memory b = _place(maker, false, 70e18, 0.99e30);
         PoolFiller f = new PoolFiller(swap);
-        f.run(o, 60e18, key);
-        assertEq(swap.remaining(swap.orderId(o)), 40e18);
+        f.run(s, u, true, 59.1e18, P1, key); // 30 at 0.98 and 30 at 0.99
+        assertEq(_left(a), 0);
+        assertEq(_left(b), 40e18);
         assertGt(usdc.balanceOf(address(f)), 0, "profit with no money of its own");
     }
 }
 
-/// @dev Random makers, fillers, matches and cancels on both sides of the book.
+/// @dev Random orders, fills, claims and cancels, next to a plain book that fills orders one at a time.
 contract Handler is Base {
-    Order[] orders;
+    struct Plain {
+        Order order;
+        uint256 left;
+        bool open;
+    }
+
+    Plain[] book;
     address[3] who;
-    uint256 public fills;
-    uint256 public cancels;
+    uint256 public actions;
+    mapping(bool => uint256) public crossed;
 
     constructor() {
         _deploy();
-        who = [maker, filler, makeAddr("third")];
+        who = [maker, taker, makeAddr("third")];
         _fund(who[2]);
     }
 
-    function place(uint256 w, bool sell, uint256 a, uint256 b) external {
-        vm.prank(who[w % 3]);
-        orders.push(swap.place(sell ? s : u, sell ? u : s, bound(a, 1, 1e24), bound(b, 1, 1e24)));
+    function _price(uint256 p) internal pure returns (uint256) {
+        return (247 + p % 7) * 1e18 + (p % 3) * 0.01e18;
     }
 
-    function fill(uint256 w, uint256 i, uint256 amount) external {
-        if (orders.length == 0) return;
-        Order memory o = orders[i % orders.length];
-        if (swap.remaining(swap.orderId(o)) == 0) return;
+    function _amount(bool ofQuote, uint256 a, uint256 kind) internal pure returns (uint256) {
+        if (kind % 8 == 0) return bound(a, 1, 1000); // dust
+        return ofQuote ? bound(a, 1, 1e12) : bound(a, 1, 4e21);
+    }
+
+    /// @dev Best price, then first come. Orders are stored in the order they came.
+    function _plainMatch(bool isBuy, uint256 budget, uint256 limit) internal returns (uint256 paid, uint256 received) {
+        while (true) {
+            uint256 at;
+            uint256 level;
+            for (uint256 i; i < book.length; ++i) {
+                Order storage o = book[i].order;
+                if (!book[i].open || book[i].left == 0 || o.isBuy == isBuy) continue;
+                if (isBuy ? o.price > limit : o.price < limit) continue;
+                if (at == 0 || (isBuy ? o.price < book[at - 1].order.price : o.price > book[at - 1].order.price)) {
+                    at = i + 1;
+                    level = 0;
+                }
+                if (o.price == book[at - 1].order.price) level += book[i].left;
+            }
+            if (at == 0) return (paid, received);
+            uint256 price = book[at - 1].order.price;
+            uint256 want = isBuy ? (budget - paid) * 1e30 / price : (budget - paid) * price / 1e30;
+            if (want > level) want = level;
+            if (want == 0) return (paid, received);
+            paid += isBuy ? (want * price + 1e30 - 1) / 1e30 : (want * 1e30 + price - 1) / price;
+            received += want;
+            for (uint256 i = at - 1; want != 0; ++i) {
+                if (!book[i].open || book[i].order.isBuy == isBuy || book[i].order.price != price) continue;
+                uint256 x = want < book[i].left ? want : book[i].left;
+                book[i].left -= x;
+                want -= x;
+            }
+        }
+    }
+
+    function place(uint256 w, bool isBuy, uint256 a, uint256 p, uint256 kind) external {
+        uint256 amount = _amount(isBuy, a, kind);
+        (uint256 paid, uint256 gross) = _plainMatch(isBuy, amount, _price(p));
         vm.prank(who[w % 3]);
-        swap.fill(o, bound(amount, 1, 1e24), "");
-        ++fills;
+        (Order memory o, uint256 received) = swap.place(s, u, isBuy, amount, _price(p));
+        assertEq(received, gross - _fee(gross), "place: received");
+        assertEq(o.amount, amount - paid, "place: rest");
+        if (o.amount != 0) book.push(Plain(o, o.amount, true));
+        if (paid != 0) ++crossed[isBuy];
+        ++actions;
+    }
+
+    function fill(uint256 w, bool isBuy, uint256 a, uint256 p, uint256 kind) external {
+        uint256 amount = _amount(isBuy, a, kind);
+        (uint256 paid, uint256 gross) = _plainMatch(isBuy, amount, _price(p));
+        vm.prank(who[w % 3]);
+        (uint256 cost, uint256 received) = swap.fill(s, u, isBuy, amount, _price(p), "");
+        assertEq(cost, paid, "fill: paid");
+        assertEq(received, gross - _fee(gross), "fill: received");
+        ++actions;
+    }
+
+    function claim(uint256 i) external {
+        if (book.length == 0 || !book[i %= book.length].open) return;
+        swap.claim(book[i].order);
+        if (book[i].left == 0) book[i].open = false;
+        ++actions;
     }
 
     function cancel(uint256 i) external {
-        if (orders.length == 0) return;
-        Order memory o = orders[i % orders.length];
-        if (swap.remaining(swap.orderId(o)) == 0) return;
+        if (book.length == 0 || !book[i %= book.length].open) return;
+        Order memory o = book[i].order;
+        Currency input = o.isBuy ? u : s;
+        uint256 before = input.balanceOf(o.owner);
         vm.prank(o.owner);
         swap.cancel(o);
-        ++cancels;
+        assertEq(input.balanceOf(o.owner) - before, book[i].left, "cancel: returned");
+        book[i].open = false;
+        ++actions;
     }
 
     function collect(bool stockSide) external {
         swap.collect(stockSide ? s : u);
     }
 
+    /// @dev Every order stands where the plain book says, and every claim the contract holds is accounted for.
     function check() external view {
-        _assertBacked(orders);
+        uint256 ds = swap.fees(s);
+        uint256 du = swap.fees(u);
+        uint256 bid;
+        uint256 ask = type(uint256).max;
+        for (uint256 i; i < book.length; ++i) {
+            if (!book[i].open) continue;
+            Order memory o = book[i].order;
+            (uint256 left, uint256 claimable) = swap.status(o);
+            assertEq(left, book[i].left, "left");
+            // `claimable` is after the maker's fee, which is also held.
+            if (o.isBuy) (du, ds) = (du + left, ds + claimable);
+            else (ds, du) = (ds + left, du + claimable);
+            if (left == 0) continue;
+            if (o.isBuy && o.price > bid) bid = o.price;
+            if (!o.isBuy && o.price < ask) ask = o.price;
+        }
+        (uint256 b,) = swap.best(s, u, true);
+        (uint256 a,) = swap.best(s, u, false);
+        assertEq(b, bid, "best bid");
+        assertEq(a, ask == type(uint256).max ? 0 : ask, "best ask");
+        assertGe(pm.balanceOf(address(swap), s.toId()), ds, "stock claims");
+        assertGe(pm.balanceOf(address(swap), u.toId()), du, "usdc claims");
     }
 
-    /// @dev Everyone can always leave, and only fees stay behind.
+    /// @dev Everyone can always leave, and nothing but rounding stays behind.
     function exitAll() external {
-        for (uint256 i; i < orders.length; ++i) {
-            if (swap.remaining(swap.orderId(orders[i])) == 0) continue;
-            vm.prank(orders[i].owner);
-            swap.cancel(orders[i]);
+        for (uint256 i; i < book.length; ++i) {
+            if (!book[i].open) continue;
+            vm.prank(book[i].order.owner);
+            swap.cancel(book[i].order);
         }
         swap.collect(s);
         swap.collect(u);
-        require(pm.balanceOf(address(swap), s.toId()) + pm.balanceOf(address(swap), u.toId()) == 0, "claims left");
-        require(stock.balanceOf(address(pm)) + usdc.balanceOf(address(pm)) == 0, "tokens left");
+        // Each payment and each claim rounds by less than one unit of its token.
+        assertLe(pm.balanceOf(address(swap), s.toId()), 25 * (actions + 1), "stock left");
+        assertLe(pm.balanceOf(address(swap), u.toId()), 25 * (actions + 1), "usdc left");
+        assertEq(stock.balanceOf(address(pm)), pm.balanceOf(address(swap), s.toId()));
+        assertEq(usdc.balanceOf(address(pm)), pm.balanceOf(address(swap), u.toId()));
     }
 }
 
@@ -452,12 +589,13 @@ contract AsyncSwapInvariants is Test {
     function setUp() public {
         h = new Handler();
         targetContract(address(h));
-        bytes4[] memory f = new bytes4[](4);
-        (f[0], f[1], f[2], f[3]) = (h.place.selector, h.fill.selector, h.cancel.selector, h.collect.selector);
+        bytes4[] memory f = new bytes4[](6);
+        (f[0], f[1], f[2]) = (h.place.selector, h.place.selector, h.fill.selector);
+        (f[3], f[4], f[5]) = (h.claim.selector, h.cancel.selector, h.collect.selector);
         targetSelector(FuzzSelector(address(h), f));
     }
 
-    function invariant_everyClaimIsBacked() public view {
+    function invariant_matchesAPlainBook() public view {
         h.check();
     }
 

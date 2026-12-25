@@ -153,7 +153,9 @@ is `OrderSignatures.hashOrder(order)`, plus an optional signed `SetExecutor` gra
 
 The new order goes to the better venue first. If the pool has active liquidity and its spot price is strictly
 better than the best opposing level, the pool fills up to that level and the book takes the rest. Otherwise
-the book matches first and the pool must take the whole remainder or roll back. See the
+the book matches first and the pool must take the whole remainder or roll back. If the order uses all 8 matches
+while the book still crosses it, the pool may fill the rest only up to the best level left, and only if its price is
+better than that level; what remains rests for `Router.matchBook`. See the
 [lifecycle](order-lifecycle.md) for everything after placement.
 
 ## 4. Authorization

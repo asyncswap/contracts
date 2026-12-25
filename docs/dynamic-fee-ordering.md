@@ -15,11 +15,14 @@ price and don't pay it.
 The logic is in [`DynamicFeeOrdering.sol`](../src/libraries/DynamicFeeOrdering.sol), a linked library
 that `AsyncMatching` calls after every pool fill.
 
-1. **Reference.** Each pool stores a reference tick and the block it was set in
-   (`AsyncFiller.State.refTick`, `refBlock`). The first pool fill after the window has expired records
-   the pool's tick from *before* that fill as the new reference, and pays no dynamic fee.
-2. **Window.** The reference holds for `ORDERING_WINDOW` = 2 blocks after the block that set it. A
-   pool fill after that starts a new window.
+1. **Opening ticks.** The first pool fill in a block records the pool's tick from *before* that fill,
+   with the block number.
+2. **Reference and window.** An opening tick counts for `ORDERING_WINDOW` = 2 blocks after its own block.
+   The reference is the oldest one that still counts, so the window slides: when an opening tick expires,
+   the next block's takes over. Every fill's backrun is covered for the 2 blocks after it, whatever filled
+   before it. If no opening tick counts, the fill's own starting tick is the reference and it pays no
+   dynamic fee. The reference is in `AsyncFiller.State.refTick` and `refBlock`, and the later blocks'
+   opening ticks are in `laterOpens`.
 3. **Dynamic fee.** A pool fill inside the window that ends closer to the reference than it started
    pays
 
@@ -48,7 +51,7 @@ Each charge emits `DynamicFeeCharged(poolId, orderId, currency, toLps, toFeeVaul
 hook: the fill's output currency, the LPs' and the FeeVault's shares, and the reference tick it was
 measured against. The fill's `AsyncOrderLiquidityFilled` reports the maker's output after the fee.
 
-Every successful pool fill also emits `PoolPriceObserved(poolId, orderId, tickBefore, tickAfter, refTick, observedBlock)`. Indexers can use these events as a price-movement log to identify large tick moves and evaluate fee settings. The contract stores only the current reference tick and block; it does not need a full on-chain price history to calculate the fee, which continues to scale with the tick gap the fill closes.
+Every successful pool fill also emits `PoolPriceObserved(poolId, orderId, tickBefore, tickAfter, refTick, observedBlock)`. Indexers can use these events as a price-movement log to identify large tick moves and evaluate fee settings. The contract stores only the opening ticks inside the window, at most three; it does not need a full on-chain price history to calculate the fee, which continues to scale with the tick gap the fill closes.
 
 ## Example
 
@@ -77,9 +80,9 @@ difference comes from averaging the gap linearly in ticks while the pool's price
 
 - **The dynamic fee is in the output currency.** A backrun that buys the asset pays it in the asset;
   one that sells the asset pays in USDC. Valued at the reference price, the two are the same.
-- **Only within the window.** A backrun that lands more than 2 blocks after the fill that set the
-  reference pays nothing. On chains with short block times, such as Unichain, that's a few seconds.
-- **One reference per window.** If several large fills happen in one window, they're all measured
+- **Only within the window.** A backrun that lands more than 2 blocks after the fill it trades back
+  pays nothing. On chains with short block times, such as Unichain, that's a few seconds.
+- **One reference at a time.** If several large fills happen within 2 blocks, they're all measured
   against the price before the first one.
 - **It's an estimate.** The gap is measured in ticks against the pool's own earlier price, not against
   an outside market price. A fill that moves the pool back after the outside market really moved

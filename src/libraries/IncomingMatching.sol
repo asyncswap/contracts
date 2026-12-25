@@ -4,6 +4,7 @@ pragma solidity 0.8.26;
 import {AsyncFiller} from "./AsyncFiller.sol";
 import {AsyncOrder} from "../types/AsyncOrder.sol";
 import {TickPrice} from "./TickPrice.sol";
+import {DynamicFeeOrdering} from "./DynamicFeeOrdering.sol";
 import {AsyncMatching} from "./AsyncMatching.sol";
 import {LevelSweep} from "./LevelSweep.sol";
 import {ClaimTransfers} from "./ClaimTransfers.sol";
@@ -118,16 +119,8 @@ library IncomingMatching {
         view
         returns (bool)
     {
-        (bool found, uint128 price) = TickBitmap.best(order.isBuy ? book.asks : book.bids, !order.isBuy);
-        if (!found) return false;
-        // The root summary is an exact extremum: no need to traverse the fee/FIFO tree
-        // just to ask whether any opposite order crosses. Full selection happens after funding.
-        EligiblePrice.Ratio memory other = AsyncFiller.mostPermissiveAtPrice(self, book, !order.isBuy, price);
-        EligiblePrice.Ratio memory limit = EligiblePrice.Ratio(
-            (order.isBuy ? order.amountIn : order.amountOutMin).toUint128(),
-            (order.isBuy ? order.amountOutMin : order.amountIn).toUint128()
-        );
-        return order.isBuy ? EligiblePrice.le(other, limit) : EligiblePrice.le(limit, other);
+        return
+            AsyncFiller.crossesBook(self, book, order.isBuy, order.amountIn.toUint128(), order.amountOutMin.toUint128());
     }
 
     /// @dev Delegatecall keeps escrow and the LP self-call in the hook context, while moving
@@ -141,18 +134,41 @@ library IncomingMatching {
         (bool handled, uint8 count) = _matchPending(self, book, order.key, id, order.owner);
         if (handled) return count;
         if (self.orders[id].owner != order.owner || self.orders[id].amountIn == 0) revert AsyncFiller.OrderNotFound();
-        (bool poolFirst, uint160 bookLimit) = _poolBeatsBook(self, book, order.key, self.orders[id].isBuy);
-        for (uint256 step; step < 2 && self.orders[id].amountIn != 0; ++step) {
-            if ((step == 0) == poolFirst) {
-                try IIncomingLiquidity(address(this)).fillOrderFromPoolLiquidity(order, id, bookLimit) {}
-                catch (bytes memory reason) {
-                    TokenTransfers.bubbleUnsupported(reason);
-                }
-            } else {
-                matched = AsyncMatching.matchIncoming(self, book, order.key, id);
+        bool isBuy = self.orders[id].isBuy;
+        (bool limited, uint160 bookLimit) = _poolBeatsBook(self, book, order.key, isBuy);
+        if (limited) {
+            _tryPool(order, id, bookLimit);
+            if (self.orders[id].amountIn != 0) matched = AsyncMatching.matchIncoming(self, book, order.key, id);
+        } else {
+            matched = AsyncMatching.matchIncoming(self, book, order.key, id);
+            if (self.orders[id].amountIn == 0) return matched;
+            // Out of matches with the book still crossed: the pool may take the rest only up to the best level left, as
+            // when it goes first. Otherwise the rest stays on the book, for `matchBook` to continue.
+            if (matched == AsyncMatching.MAX_MATCHES_PER_CALL && _stillCrosses(self, book, id, isBuy)) {
+                (limited, bookLimit) = _poolBeatsBook(self, book, order.key, isBuy);
+                if (!limited) return matched;
             }
+            _tryPool(order, id, bookLimit);
         }
-        if (poolFirst) AsyncMatching.closeBelowMinimum(self, book, order.key, id);
+        if (limited) AsyncMatching.closeBelowMinimum(self, book, order.key, id);
+    }
+
+    /// @dev One atomic pool attempt; a failed one leaves the order as it was.
+    function _tryPool(AsyncOrder calldata order, bytes32 id, uint160 sqrtPriceLimitX96) private {
+        try IIncomingLiquidity(address(this)).fillOrderFromPoolLiquidity(order, id, sqrtPriceLimitX96) {}
+        catch (bytes memory reason) {
+            TokenTransfers.bubbleUnsupported(reason);
+        }
+    }
+
+    /// @dev Whether the stored order `id` crosses the best opposite order.
+    function _stillCrosses(AsyncFiller.State storage self, AsyncFiller.Book storage book, bytes32 id, bool isBuy)
+        private
+        view
+        returns (bool)
+    {
+        AsyncFiller.OrderInfo storage info = self.orders[id];
+        return AsyncFiller.crossesBook(self, book, isBuy, info.amountIn, info.amountOutMin);
     }
 
     /// @dev The pool goes first only while its adjusted price beats the best opposite level.
@@ -165,14 +181,9 @@ library IncomingMatching {
     ) private view returns (bool, uint160) {
         (bool found, uint128 bookKey) = TickBitmap.best(isBuy ? book.asks : book.bids, !isBuy);
         if (!found) return (false, 0);
+        (int24 refTick, uint64 refBlock) = DynamicFeeOrdering.referenceTick(self);
         return TickPrice.poolBeatsLevel(
-            self.poolManager,
-            key.toId(),
-            !(key.currency0 == self.numeraire),
-            isBuy,
-            bookKey,
-            self.refTick,
-            self.refBlock
+            self.poolManager, key.toId(), !(key.currency0 == self.numeraire), isBuy, bookKey, refTick, refBlock
         );
     }
 

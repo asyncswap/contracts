@@ -104,9 +104,13 @@ library AsyncFiller {
         address feeVault;
         mapping(bytes32 orderId => OrderInfo) orders;
         mapping(address owner => mapping(address executor => bool)) isExecutor;
-        /// @dev Pool tick before the first pool fill of the current backrun window, and that fill's block.
+        /// @dev Pool tick before the earliest pool fill of the backrun window, and that fill's block, as of the pool's
+        ///      last fill; see `DynamicFeeOrdering`.
         int24 refTick;
         uint64 refBlock;
+        /// @dev The same for the later blocks of the window (tick below block number), which become the reference in
+        ///      turn. An array, so the `asyncOrders` getter leaves it out.
+        uint80[2] laterOpens;
     }
 
     struct Book {
@@ -532,6 +536,22 @@ library AsyncFiller {
         OrderInfo storage order = self.orders[id];
         (bool isBuy, uint24 price) = (order.isBuy, order.price);
         EligiblePrice.refresh(isBuy ? book.bidLevels[price] : book.askLevels[price], self.orders, id, oldAmounts);
+    }
+
+    /// @dev Whether an order with these amounts crosses the best opposite order on the book.
+    function crossesBook(State storage self, Book storage book, bool isBuy, uint128 amountIn, uint128 amountOutMin)
+        internal
+        view
+        returns (bool)
+    {
+        (bool found, uint128 price) = TickBitmap.best(isBuy ? book.asks : book.bids, !isBuy);
+        if (!found) return false;
+        // The root summary is an exact extremum: no need to traverse the fee/FIFO tree
+        // just to ask whether any opposite order crosses. Full selection happens after funding.
+        EligiblePrice.Ratio memory other = mostPermissiveAtPrice(self, book, !isBuy, price);
+        EligiblePrice.Ratio memory limit =
+            EligiblePrice.Ratio(isBuy ? amountIn : amountOutMin, isBuy ? amountOutMin : amountIn);
+        return isBuy ? EligiblePrice.le(other, limit) : EligiblePrice.le(limit, other);
     }
 
     function mostPermissiveAtPrice(State storage self, Book storage book, bool isBuy, uint128 price)

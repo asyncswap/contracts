@@ -44,7 +44,11 @@ flowchart TD
     PF -- "Stopped at the level, or reverted" --> F
     F --> I{"Still open?"}
     I -- "No" --> Z
-    I -- "Yes" --> J["Try the remainder against pool liquidity"]
+    I -- "Yes" --> K{"Out of matches, with the book<br/>still crossing the order?"}
+    K -- "No" --> J["Try the remainder against pool liquidity"]
+    K -- "Yes" --> L["Pool only if better than the best level left,<br/>limited at that level"]
+    L -- "Filled" --> Z
+    L -- "Remainder" --> R
     J -- "Filled" --> Z
     J -- "Rolled back" --> R["Resting order"]
 

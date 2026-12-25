@@ -29,7 +29,7 @@ library TickPrice {
     ///         above the best bid for a sell), compared as keys; if so, also the limit a pool-first swap
     ///         may not cross. `quote1`: the numeraire is currency1, so the tick's price is already
     ///         numeraire per asset; otherwise it is flipped.
-    /// @dev Inside the dynamic-fee window (`refTick`, `refBlock`; see `DynamicFeeOrdering`) a fill back toward the
+    /// @dev Inside the dynamic-fee window (`refTick`, `refBlock`; see `DynamicFeeOrdering.referenceTick`) a fill back toward the
     ///      reference pays about half the price gap it closes, so the pool's price counts that much worse: half the
     ///      gap, in ticks. The limit is the level's tick, one tick higher for a swap that lowers the tick (the key is
     ///      a floor tick, so the floor would trade past the level's exact price), kept inside the range v4 accepts.

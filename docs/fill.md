@@ -47,8 +47,8 @@ A maker can start an auction on a resting order: for a set number of blocks, a f
 
 ## Keep the book moving
 
-- **`Router.matchBook(key, maxMatches)`** matches up to 8 crossing pairs per call. New orders match automatically, but a large arrival can leave crossing orders behind after its 8 matches.
-- **`Router.fillFromPoolLiquidity(order)`** tries to fill a resting order from the pool when the pool's price now beats the order's limit. If the pool cannot fill it at the maker's minimum, nothing changes and the call does not revert.
+- **`Router.matchBook(key, maxMatches)`** matches up to 8 crossing pairs per call. New orders match automatically, but a large arrival can leave crossing orders behind after its 8 matches. Its remainder then waits on the book for this call; the pool does not fill it past those better orders.
+- **`Router.fillFromPoolLiquidity(order)`** tries to fill a resting order from the pool when the pool's price now beats the order's limit. If the pool cannot fill all of it at the maker's minimum, or the book still crosses the order (run `matchBook` first), nothing changes and the call does not revert.
 
 ## The MEV tax
 

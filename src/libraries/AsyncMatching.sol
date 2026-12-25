@@ -81,6 +81,8 @@ library AsyncMatching {
     );
 
     error InvalidMatchBound();
+    /// @notice An order cannot fill in full from the pool while the book still crosses it.
+    error BookCrossesOrder();
     error PartialLiquidityFill();
     error LimitPriceNotMet();
     error NoActiveLiquidity();
@@ -223,7 +225,8 @@ library AsyncMatching {
 
     /// @notice Execute an order against active v4 LP positions if they meet the signed minimum.
     /// @dev Reverts atomically on insufficient liquidity or output; the caller catches this across a self-call so
-    ///      the resting order is preserved. Without a price limit the whole order must fill. With one (the best
+    ///      the resting order is preserved. Without a price limit the whole order must fill, and the book must not
+    ///      cross it: the pool would trade past those better orders, which `matchBook` fills first. With one (the best
     ///      book level, when the pool goes first) the swap may stop there: the filled part must meet the maker's
     ///      limit pro rata, and the rest stays on the book with the maker's own limit for the book to match.
     function fillFromPoolLiquidity(
@@ -236,6 +239,10 @@ library AsyncMatching {
     ) public {
         AsyncFiller.OrderInfo storage info = self.orders[id];
         if (info.amountIn == 0) revert AsyncFiller.OrderNotFound();
+        if (sqrtPriceLimitX96 == 0 && AsyncFiller.crossesBook(self, book, info.isBuy, info.amountIn, info.amountOutMin))
+        {
+            revert BookCrossesOrder();
+        }
         (uint256 swapped, uint256 consumed, uint256 amountOut) = _poolFillNet(self, key, id, hook, sqrtPriceLimitX96);
         address maker = info.owner;
         Currency output = info.zeroForOne ? key.currency1 : key.currency0;

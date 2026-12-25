@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.26;
 
+import {Test} from "forge-std/Test.sol";
 import {SetupHook} from "./SetupHook.t.sol";
+import {AsyncFiller} from "@async-swap/libraries/AsyncFiller.sol";
+import {DynamicFeeOrdering} from "@async-swap/libraries/DynamicFeeOrdering.sol";
 import {AsyncSwap} from "@async-swap/AsyncSwap.sol";
 import {AsyncOrder} from "@async-swap/types/AsyncOrder.sol";
 import {MockERC20} from "./utils/MockERC20.sol";
@@ -113,5 +116,65 @@ contract BackrunCaptureTest is SetupHook {
         _backrun(received, 1);
         // Only the 0.01% protocol fee on the USDC input; no premium in the asset.
         assertEq(manager.balanceOf(address(hook.feeVault()), currency0.toId()), vault, "no asset premium");
+    }
+
+    /// @dev Bob makes a 10-asset fill, `gap` blocks before Alice's large sell, and backruns `delay` blocks after it.
+    function _backrunAfterSmallFill(uint256 gap, uint256 delay) internal returns (int256 profit, uint256 captured) {
+        uint256 start = vm.getBlockNumber() + 100;
+        vm.roll(start);
+        _submit(bob, true, 10 ether, 1);
+        vm.roll(start + gap);
+        uint256 received = _bigSell();
+        vm.roll(start + gap + delay);
+        return _backrun(received, 1);
+    }
+
+    /// A small fill before the large one used to set a reference that expired first, so the backrun paid nothing. The
+    /// window now covers each fill's own 2 blocks.
+    function test_aSmallEarlierFillDoesNotExpireTheWindow() public {
+        for (uint256 gap; gap <= 4; ++gap) {
+            for (uint256 delay; delay <= 2; ++delay) {
+                uint256 snap = vm.snapshotState();
+                (int256 profit, uint256 captured) = _backrunAfterSmallFill(gap, delay);
+                assertGt(profit, 0, "the backrun stays profitable");
+                assertGe(int256(captured), profit, "the vault and LPs keep at least half of the gap");
+                vm.revertToState(snap);
+            }
+        }
+    }
+
+    /// The window still ends 2 blocks after the large fill.
+    function test_theWindowEndsTwoBlocksAfterTheLargeFill() public {
+        (int256 profit, uint256 captured) = _backrunAfterSmallFill(1, 3);
+        assertLt(int256(captured), profit / 2, "static fees only");
+    }
+}
+
+/// @notice `DynamicFeeOrdering`'s packed opening ticks against a plain list of every fill.
+contract ReferenceTickTest is Test {
+    AsyncFiller.State state;
+    uint256[] blocks;
+    int24[] ticks;
+
+    function testFuzz_referenceIsTheEarliestOpeningTickInTheWindow(uint8[24] memory steps, int24[24] memory fills)
+        public
+    {
+        uint256 number = 1;
+        for (uint256 i; i < steps.length; ++i) {
+            number += steps[i] % 5; // several fills in a block, neighbouring blocks, and gaps past the window
+            vm.roll(number);
+            DynamicFeeOrdering.recordOpenTick(state, fills[i]);
+            blocks.push(number);
+            ticks.push(fills[i]);
+
+            uint256 first;
+            while (blocks[first] + DynamicFeeOrdering.ORDERING_WINDOW < number) ++first;
+            (int24 tick, uint64 at) = DynamicFeeOrdering.referenceTick(state);
+            assertEq(tick, ticks[first]);
+            assertEq(at, blocks[first]);
+        }
+        vm.roll(number + DynamicFeeOrdering.ORDERING_WINDOW + 1);
+        (, uint64 expired) = DynamicFeeOrdering.referenceTick(state);
+        assertEq(expired, 0, "nothing left in the window");
     }
 }

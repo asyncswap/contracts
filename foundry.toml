@@ -6,8 +6,6 @@ ffi = true
 fs_permissions = [
   # Formal immutable checks read compiler-declared byte ranges from artifacts.
   { access = "read", path = "./out/" },
-  { access = "read", path = "./out-solar/" },
-  { access = "read", path = "./out-solar-coverage/" },
   { access = "read", path = "./broadcast/" },
   { access = "read-write", path = "./deployments/" },
 ]
@@ -38,6 +36,10 @@ fail_on_revert = true
 [profile.findings]
 match_test = "_finding_"
 no_match_test = "^$"
+
+# `forge doc` defaults to docs/, which is the docs site: keep its scaffold out of there.
+[doc]
+out = "cache/doc"
 
 [dependencies]
 forge-std = "1.16.0"

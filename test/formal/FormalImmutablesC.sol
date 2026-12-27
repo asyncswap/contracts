@@ -3,7 +3,7 @@ pragma solidity 0.8.26;
 
 import {Test} from "forge-std/Test.sol";
 
-/// @notice Read immutable values from the compiler's declared runtime ranges, including narrow Solar
+/// @notice Read immutable values from the compiler's declared runtime ranges, including narrow
 ///         operands. Mask only those ranges, then check that every other byte matches the artifact.
 abstract contract FormalImmutablesC is Test {
     // parseJson encodes object fields alphabetically: length precedes start.

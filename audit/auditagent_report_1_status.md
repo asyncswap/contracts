@@ -71,7 +71,7 @@ both clamps, two-sided blockers, mutations, selected IDs, remainders, fees, and 
 `EligiblePriceTest` checks subtree invariants, randomized mutations, full depth, and node reuse.
 
 The index bound is independent of blocker count. Matching runs no token code (finding 9), so a
-blocker cannot make it revert or burn gas through a payout. See `docs/price-key-crossing.md` and the
+blocker cannot make it revert or burn gas through a payout. See `content/price-key-crossing.md` and the
 revised whitepaper for the argument.
 
 ### 4: priority bids always go to the `FeeVault`

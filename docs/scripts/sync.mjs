@@ -1,8 +1,8 @@
 // Assemble the site's generated pages from the repository before `vocs dev` / `vocs build`:
-//   - docs/*.md                          -> generated src/pages/protocol/
+//   - content/*.md                       -> generated src/pages/protocol/
 //   - audit/AUDIT_SCOPE.md                -> src/pages/audit/scope.md
 //   - `forge doc` (NatSpec in src/)       -> src/pages/reference/src/ + src/generated/reference-sidebar.ts
-// docs/ and audit/ stay the source of truth; everything written here is git-ignored.
+// content/ and audit/ stay the source of truth; everything written here is git-ignored.
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -17,25 +17,25 @@ const blob = 'https://github.com/asyncswap/contracts/blob/main/'
 // Repository file -> site route, for every page the site publishes.
 const routes = {
   'README.md': '/',
-  'docs/trade.md': '/trade',
-  'docs/fill.md': '/fill',
-  'docs/liquidity.md': '/liquidity',
-  'docs/integrate.md': '/integrate',
-  'docs/protocol.md': '/protocol/overview',
-  'docs/v4-accounting.md': '/protocol/v4-accounting',
-  'docs/build-and-deploy.md': '/protocol/build-and-deploy',
-  'docs/order-lifecycle.md': '/protocol/order-lifecycle',
-  'docs/flash-fills.md': '/protocol/flash-fills',
-  'docs/dutch-auction.md': '/protocol/dutch-auction',
-  'docs/repricing-signatures.md': '/protocol/repricing-signatures',
-  'docs/priority-fee-top-ups.md': '/protocol/priority-fee-top-ups',
-  'docs/contract-call-sequences.md': '/protocol/contract-call-sequences',
-  'docs/price-key-crossing.md': '/protocol/price-key-crossing',
-  'docs/dynamic-fee-ordering.md': '/protocol/dynamic-fee-ordering',
-  'docs/deployments.md': '/deployments',
-  'docs/governance.md': '/governance',
+  'content/trade.md': '/trade',
+  'content/fill.md': '/fill',
+  'content/liquidity.md': '/liquidity',
+  'content/integrate.md': '/integrate',
+  'content/protocol.md': '/protocol/overview',
+  'content/v4-accounting.md': '/protocol/v4-accounting',
+  'content/build-and-deploy.md': '/protocol/build-and-deploy',
+  'content/order-lifecycle.md': '/protocol/order-lifecycle',
+  'content/flash-fills.md': '/protocol/flash-fills',
+  'content/dutch-auction.md': '/protocol/dutch-auction',
+  'content/repricing-signatures.md': '/protocol/repricing-signatures',
+  'content/priority-fee-top-ups.md': '/protocol/priority-fee-top-ups',
+  'content/contract-call-sequences.md': '/protocol/contract-call-sequences',
+  'content/price-key-crossing.md': '/protocol/price-key-crossing',
+  'content/dynamic-fee-ordering.md': '/protocol/dynamic-fee-ordering',
+  'content/deployments.md': '/deployments',
+  'content/governance.md': '/governance',
   'audit/AUDIT_SCOPE.md': '/audit/scope',
-  'docs/safe-harbor.md': '/security/safe-harbor',
+  'content/safe-harbor.md': '/security/safe-harbor',
 }
 
 // One-line summaries for the generated guides: vocs reads them from frontmatter into llms.txt.
@@ -71,7 +71,7 @@ function rewriteLinks(markdown, source) {
     const [path, anchor] = target.split('#')
     const file = posix.normalize(posix.join(posix.dirname(source), path))
     const hash = anchor ? `#${anchor}` : ''
-    if (bang && file.startsWith('docs/assets/')) return `${bang}[${text}](/assets/${file.slice('docs/assets/'.length)})`
+    if (bang && file.startsWith('content/assets/')) return `${bang}[${text}](/assets/${file.slice('content/assets/'.length)})`
     if (routes[file]) return `[${text}](${routes[file]}${hash})`
     return `${bang}[${text}](${blob}${file}${hash})`
   })
@@ -116,7 +116,7 @@ function syncGuides() {
   }
   writeFileSync(join(site, 'public/deployments.json'), JSON.stringify(deployments(), null, 2) + '\n')
   reset(join(site, 'public/assets'))
-  cpSync(join(repo, 'docs/assets'), join(site, 'public/assets'), { recursive: true })
+  cpSync(join(repo, 'content/assets'), join(site, 'public/assets'), { recursive: true })
 }
 
 const groupNames = { src: 'Contracts', 'src/interfaces': 'Interfaces', 'src/libraries': 'Libraries', 'src/types': 'Types' }
@@ -129,7 +129,7 @@ const route = (path) => path.replace(kind, '$1')
 function syncReference() {
   const out = mkdtempSync(join(tmpdir(), 'forge-doc-'))
   try {
-    // An explicit --out keeps forge from writing its scaffold into docs/.
+    // An explicit --out keeps forge from writing its scaffold into the repository.
     execFileSync('forge', ['doc', '--out', out], { cwd: repo, stdio: ['ignore', 'ignore', 'inherit'] })
 
     const target = join(pages, 'reference/src')

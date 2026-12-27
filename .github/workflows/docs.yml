@@ -7,9 +7,9 @@ on:
     branches: [main]
     paths:
       - "src/**"
-      - "docs/**"
+      - "content/**"
       - "audit/**"
-      - "site/**"
+      - "docs/**"
       - "README.md"
       - "foundry.toml"
       - ".github/workflows/docs.yml"
@@ -17,9 +17,9 @@ on:
   pull_request:
     paths:
       - "src/**"
-      - "docs/**"
+      - "content/**"
       - "audit/**"
-      - "site/**"
+      - "docs/**"
       - "README.md"
       - "foundry.toml"
       - ".github/workflows/docs.yml"
@@ -57,11 +57,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
 
       - name: Install site dependencies
-        working-directory: site
+        working-directory: docs
         run: bun install --frozen-lockfile
 
       - name: Build the site
-        working-directory: site
+        working-directory: docs
         env:
           DOCS_BASE_URL: https://docs.asyncswap.org
         run: |
@@ -75,7 +75,7 @@ jobs:
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_branch: gh-pages
-          publish_dir: site/dist/public
+          publish_dir: docs/dist/public
           cname: docs.asyncswap.org
           # vocs writes `_root.d/`; .nojekyll keeps Pages from dropping underscore paths.
           enable_jekyll: false

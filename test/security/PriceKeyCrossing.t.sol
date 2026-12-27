@@ -10,7 +10,7 @@ import {AsyncOrder} from "@async-swap/types/AsyncOrder.sol";
 ///         full-precision cross-multiply. An equal-key pair that does not cross rests; a later better-key incoming
 ///         order can still trade, and an exact tie executes. Same-key head blocking is
 ///         reproduced separately in CoarsePriceBlocking.t.sol. See
-///         docs/price-key-crossing.md.
+///         content/price-key-crossing.md.
 contract PriceKeyCrossingTest is SetupHook {
     address alice = makeAddr("alice");
     address bob = makeAddr("bob");

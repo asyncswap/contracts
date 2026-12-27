@@ -21,8 +21,6 @@ These are net balance bounds. A callback can add unrelated funds, so requiring e
 | Complete offline default / current acceptance suites | 1,085 passed | 1,004 passed |
 | Focused accounting, token and size suites; 512 fuzz cases | 22 passed | 22 passed |
 | Deterministic LP state comparison | 65 checkpoints | All 65 match |
-| Focused suites with Solar; 64 fuzz cases | 22 passed | 22 passed |
-| Solar coverage workflow; source-only report | 1,085 passed | Not Huff source coverage |
 | Additional default Huff suite | — | 192 passed |
 | Additional Huff size/signature/pool-price checks; 4,096 fuzz cases | — | 5 passed |
 
@@ -119,17 +117,8 @@ FOUNDRY_PROFILE=current FOUNDRY_TEST=compat/current/checks forge test --offline 
   --fuzz-runs 4096 --fuzz-seed 0x1a11c0ffee -j 2 -vvv
 ```
 
-Solar cross-check, using Forge 1.9.0 and Solar `0.3.0-dev+commit.a2b44354` (set `FOUNDRY_PROFILE=adversarial` in Huff):
-
-```sh
-forge test --offline --use solar \
-  --out out-solar-adversarial --cache-path cache-solar-adversarial \
-  --match-contract '^(MultiPoolLiquidityAccountingTest|TokenBalanceDeltaTest|AdversarialAssumptionsTest|ProtocolDeploymentSizeTest)$' \
-  --fuzz-runs 64 --fuzz-seed 0x1a11c0ffee -j 2 -vvv
-```
-
 Baseline revisions: Solidity `34b05bdcfb642727d1d6856f1ba91957dcf5d3b7`, Huff `1ce69b17dd040f59a323929bf8ca863e2169a6a3`. The changes in this report are untagged follow-up work; they do not change the published v1.3.1 release. Supplemental tests are separate from the pinned acceptance manifest's ported-test count.
 
 ## Coverage interpretation
 
-Forge source coverage measures the Solidity sources it compiles. It does not establish Huff source coverage for protocol bytecode loaded through FFI. Huff validation here uses behavioral tests, state comparisons and runtime-size checks. For Solidity coverage with Solar, the Solidity repository provides `script/coverage-solar.sh` to prebuild matching immutable metadata before running coverage; see its `docs/SOLAR_VALIDATION.md`.
+Forge source coverage measures the Solidity sources it compiles. It does not establish Huff source coverage for protocol bytecode loaded through FFI. Huff validation here uses behavioral tests, state comparisons and runtime-size checks.

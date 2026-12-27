@@ -50,14 +50,6 @@ audit/formal-mind.audit.json
 /deployments2/
 /x-ray/
 
-# Old Vocs docs scaffold; the docs site lives in site/
-/docs/.gitignore
-/docs/bun.lock
-/docs/package.json
-/docs/src/
-/docs/vocs.config.ts
-/docs/vocs.sidebar.ts
-
 # Audit: the index, the one scope, the pre-audit, and the Lee and Nethermind reports; other reports are at 2739d6c/audit/
 /audit/*
 !/audit/README.md
@@ -67,21 +59,9 @@ audit/formal-mind.audit.json
 !/audit/lee-audit.md
 !/audit/auditagent_report_*.md
 
-# Isolated Solar compiler validation artifacts
-out-solar/
-cache-solar/
-
-# Isolated Solar adversarial validation artifacts
-out-solar-adversarial/
-cache-solar-adversarial/
-
 # Isolated LP validation build
 out-lp-validation/
 cache-lp-validation/
-
-# Matching disk metadata for Solar coverage
-out-solar-coverage/
-cache-solar-coverage/
 
 # Generated source-only coverage report
 /coverage/

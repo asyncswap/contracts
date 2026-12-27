@@ -13,11 +13,10 @@ This pass tests accounting and authorization assumptions around Async Swap v1.3.
 | Short-payment rejection fuzzing | 512 cases | 512 cases |
 | Deterministic state comparison | 64 checkpoints | All 64 match Solidity |
 | Existing related regressions | 68 passed | 68 passed |
-| New suite with Solar | 11 passed; 64 fuzz cases | 11 passed; 64 fuzz cases |
 
 Each solc campaign checks accounting after **32,768 randomized actions**, plus 64 deterministic actions. The randomized campaigns are independent runs with the same seed; only the deterministic 64-step trace is compared directly between implementations. Repeated smoke runs are not added to these counts. No protocol defect was reproduced by this pass.
 
-Baseline: Solidity `34b05bdcfb642727d1d6856f1ba91957dcf5d3b7`; Huff `1ce69b17dd040f59a323929bf8ca863e2169a6a3`. Canonical toolchain: Forge 1.8.6, solc 0.8.26, Huff Neo 1.6.2. Solar checks use Forge 1.9.0 and the installed Solar `0.3.0-dev+commit.a2b44354`. The pinned Huff acceptance manifest remains unchanged; these are supplemental tests, not a new claim about its ported-test count.
+Baseline: Solidity `34b05bdcfb642727d1d6856f1ba91957dcf5d3b7`; Huff `1ce69b17dd040f59a323929bf8ca863e2169a6a3`. Canonical toolchain: Forge 1.8.6, solc 0.8.26, Huff Neo 1.6.2. The pinned Huff acceptance manifest remains unchanged; these are supplemental tests, not a new claim about its ported-test count.
 
 ## Assumptions challenged
 
@@ -43,7 +42,7 @@ Existing regressions cover matching reference models, incoming-memory matching, 
 
 The first generator assumed any positive top-up was valid after a partial fill. The protocol requires the resulting bid to meet the current minimum. A separate boundary regression now checks both rejection and acceptance; successful random top-ups add at least the 100,000-unit cap.
 
-Solar exposed another fixture assumption: reading `block.chainid` into a local variable does not reliably preserve the old value across `vm.chainId`. The trace restored 31338 instead of 31337. The fixture now uses `vm.getChainId()`, as documented in the installed forge-std `Vm.sol`. Signature assertions are unchanged. This was a test portability issue, not evidence of a protocol signature bypass or a Solar defect.
+A second fixture assumption was also wrong: reading `block.chainid` into a local variable does not reliably preserve the old value across `vm.chainId`. The trace restored 31338 instead of 31337. The fixture now uses `vm.getChainId()`, as documented in the installed forge-std `Vm.sol`. Signature assertions are unchanged. This was a test portability issue, not evidence of a protocol signature bypass.
 
 ## Reproduce
 
@@ -77,15 +76,6 @@ python3 script/sync-adversarial-tests.py /path/to/solidity-checkout --check
 ```
 
 The copy checker permits only fixture import/artifact path substitutions and formatting; it preserves every test token and string. Huff deploys through the existing `SetupHook` adapter, which compiles the Huff sources. It does not deploy the Solidity protocol as a substitute.
-
-Solar, using a Forge installation with Solar available, in either checkout (set `FOUNDRY_PROFILE=adversarial` for Huff):
-
-```sh
-forge test --use solar --offline --out out-solar-adversarial \
-  --cache-path cache-solar-adversarial \
-  --match-contract '^AdversarialAssumptionsTest$' \
-  --fuzz-runs 64 --fuzz-seed 0xa55e72026 -j 2 -vvv
-```
 
 ## Boundaries
 

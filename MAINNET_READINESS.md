@@ -38,7 +38,7 @@ MEV tax gas is set per chain in `script/config/chains.json`.
 - [ ] Rehearse the deployment on a Unichain and a Base fork, then pin and verify the bytecode.
 - [ ] Deploy `TokenClaims` and `NativeClaims` with the core contracts.
 - [ ] Ship claim redemption in the indexer and frontend.
-- [ ] Adopt SEAL Whitehat Safe Harbor: decide the TBD terms, then register the agreement ([`docs/safe-harbor.md`](docs/safe-harbor.md)).
+- [ ] Adopt SEAL Whitehat Safe Harbor: decide the TBD terms, then register the agreement ([`content/safe-harbor.md`](content/safe-harbor.md)).
 
 `script/check-mainnet-readiness.sh` exits non-zero until all of this is done.
 
@@ -48,4 +48,4 @@ Order records and price-level queues are packed differently from every deployed 
 See [optimization validation](benchmarks/orderbook/README.md) for measurements and compiler settings.
 
 Fee top-ups add the linked `PriorityFeeUpdates` library and a maker-authorized Router endpoint.
-Both are included in the refreshed scope. Deploy a new hook and Router after audit clearance. See [fee top-ups](docs/priority-fee-top-ups.md).
+Both are included in the refreshed scope. Deploy a new hook and Router after audit clearance. See [fee top-ups](content/priority-fee-top-ups.md).

@@ -303,4 +303,4 @@ No deployment runs this frozen source yet. Existing deployments predate it:
   route orders to it.
 - **The testnets** (Unichain Sepolia, Robinhood testnet, Elysium testnet) run v2.3.0 or earlier.
 
-See [deployments](../docs/deployments.md) and [mainnet readiness](../MAINNET_READINESS.md).
+See [deployments](../content/deployments.md) and [mainnet readiness](../MAINNET_READINESS.md).

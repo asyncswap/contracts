@@ -57,7 +57,7 @@ transaction gas. Use it when raising priority for future liquidity. When compati
 already visible, combine it with a bounded matching call:
 
 ```solidity
-bytes[] memory calls = new bytes[](https://github.com/asyncswap/contracts/blob/main/docs/2);
+bytes[] memory calls = new bytes[](https://github.com/asyncswap/contracts/blob/main/content/2);
 calls[0] = abi.encodeCall(router.topUpPriorityFee, (order, addedFee));
 calls[1] = abi.encodeCall(router.matchBook, (order.key, uint8(8)));
 router.multicall(calls);
